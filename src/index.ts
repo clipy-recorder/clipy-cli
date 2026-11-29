@@ -5209,7 +5209,7 @@ function printLinuxSources(sources: LinuxSources, json: boolean): void {
   process.stdout.write(`${c.bold("windows")}\n`);
   if (sources.windowsUnavailable) process.stdout.write(`  ${c.dim(sources.windowsUnavailable)}\n`);
   for (const w of sources.windows) process.stdout.write(`  ${w.id}  ${windowLabel(w)}  ${w.width}×${w.height}\n`);
-  if (!sources.windowsUnavailable && sources.windows.length === 0) process.stdout.write(`  ${c.dim("(none)")}${"\n"}`);
+  if (!sources.windowsUnavailable && sources.windows.length === 0) process.stdout.write(`  ${c.dim("(none)")}\n`);
   if (windowsHint) process.stdout.write(`${c.yellow("note:")} ${windowsHint}\n`);
 }
 
