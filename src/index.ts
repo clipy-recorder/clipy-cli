@@ -5189,13 +5189,18 @@ async function cmdRecordLinux(
 }
 
 /** `clipy sources` on Linux: the same shape the Mac app reports. */
+const WAYLAND_WINDOWS_HINT =
+  "Wayland session: only XWayland windows can be listed and captured. Native Wayland windows are unavailable to this X11 capture backend; log in to an X11 session to capture native application windows.";
+
 function printLinuxSources(sources: LinuxSources, json: boolean): void {
+  const windowsHint = isWaylandSession(process.env) ? WAYLAND_WINDOWS_HINT : undefined;
   if (json) {
     printJson({
       xDisplay: sources.xDisplay,
       displays: sources.displays.map((d) => ({ ...d, source: describeDisplay(d) })),
       windows: sources.windows.map((w) => ({ ...w, source: describeWindow(w) })),
       ...(sources.windowsUnavailable ? { windowsUnavailable: sources.windowsUnavailable } : {}),
+      ...(windowsHint ? { windowsHint } : {}),
     });
     return;
   }
@@ -5205,6 +5210,7 @@ function printLinuxSources(sources: LinuxSources, json: boolean): void {
   if (sources.windowsUnavailable) process.stdout.write(`  ${c.dim(sources.windowsUnavailable)}\n`);
   for (const w of sources.windows) process.stdout.write(`  ${w.id}  ${windowLabel(w)}  ${w.width}×${w.height}\n`);
   if (!sources.windowsUnavailable && sources.windows.length === 0) process.stdout.write(`  ${c.dim("(none)")}\n`);
+  if (windowsHint) process.stdout.write(`${c.yellow("note:")} ${windowsHint}\n`);
 }
 
 // --- Mac bridge flows (--source mac-screen): the desktop app records -------
@@ -9497,7 +9503,13 @@ async function main(): Promise<void> {
       if (process.platform === "linux" && !process.env.CLIPY_BRIDGE_FILE?.trim()) {
         const xDisplay = (values["x-display"] as string | undefined)?.trim() || process.env.DISPLAY;
         if (!xDisplay) {
-          die("no X display: run on a desktop session or name one with --x-display :N (a --virtual-display session prints its own)");
+          const waylandHint = isWaylandSession(process.env)
+            ? " Wayland does not expose native application windows to this X11-based CLI. Enable XWayland to list XWayland windows, or log in to an X11 session to list and capture native windows."
+            : "";
+          die(
+            "no X display: run on a desktop session or name one with --x-display :N (a --virtual-display session prints its own)." +
+              waylandHint,
+          );
         }
         printLinuxSources(listLinuxSources(xDisplay), json);
         return;
