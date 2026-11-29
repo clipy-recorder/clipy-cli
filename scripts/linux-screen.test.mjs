@@ -507,7 +507,7 @@ try {
       const waylandListed = JSON.parse(waylandJson.stdout);
       assert.ok(waylandListed.windows.some((w) => w.id === target.id));
       assert.match(waylandListed.windowsHint, /only XWayland windows can be listed and captured/);
-      assert.match(waylandListed.windowsHint, /native Wayland windows are unavailable/);
+      assert.match(waylandListed.windowsHint, /native Wayland windows are unavailable/i);
 
       const waylandText = await run(["sources", "--x-display", vd.display], {
         XDG_SESSION_TYPE: "wayland",
