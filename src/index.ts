@@ -82,6 +82,7 @@ import {
 } from "./chromeExtensionCapture.js";
 import { browserLogin, LOGIN_SCOPES, shouldUseManualLogin, type BrowserLoginResult } from "./browserLogin.js";
 import { openUrl } from "./openUrl.js";
+import { finalizedBrowserVideoPath } from "./browserVideo.js";
 import { cmdContextImport } from "./context/importCmd.js";
 import { cmdContextRead } from "./context/readCmd.js";
 import { ImportError, errorEnvelope } from "./context/errors.js";
@@ -4369,8 +4370,7 @@ async function cmdRecord(ctx: Ctx, opts: RecordOpts): Promise<void> {
       // Close the page then context so Playwright finalizes + flushes the WebM.
       await page.close();
       await context.close();
-      if (!video) throw new Error("browser did not produce a video (recordVideo unavailable)");
-      videoPath = await video.path();
+      videoPath = await finalizedBrowserVideoPath(video);
     } finally {
       // Persistent mode has no separate browser — closing the context (above, or
       // here on an early throw) tears down its Chromium.
@@ -8070,8 +8070,7 @@ async function runSessionDaemon(file: string): Promise<void> {
         const video = recordedPage.video();
         await recordedPage.close();
         await context.close();
-        if (!video) throw new Error("browser did not produce a video (recordVideo unavailable)");
-        const videoPath = await video.path();
+        const videoPath = await finalizedBrowserVideoPath(video);
         // Persistent mode: context.close() already tore down Chromium; there is
         // no separate browser to close.
         if (browser) await browser.close().catch(() => {});
