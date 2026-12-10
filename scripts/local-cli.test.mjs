@@ -241,6 +241,18 @@ for (const profile of PROFILES) describe(`local runs never touch the network (${
     assertNoNetwork();
   });
 
+  it("context import <file> --local accepts a JSON transcript with a UTF-8 BOM", async () => {
+    const transcript = `${p("transcript")}.json`;
+    writeFileSync(transcript, "\uFEFF" + JSON.stringify([
+      { startMs: 500, endMs: 2000, text: "This is the settings page" },
+    ]));
+    const out = p("imported-bom");
+    const r = await run(["context", "import", video, "--local", "--transcript", transcript, "--out", out, "--json"]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(JSON.parse(r.stdout).transcript.segments, 1);
+    assertNoNetwork();
+  });
+
   it("context import <file> --local without a transcript or model leaves a partial AREC, not a download", async () => {
     const out = p("imported-nomodel");
     const r = await run(["context", "import", video, "--local", "--out", out]);
