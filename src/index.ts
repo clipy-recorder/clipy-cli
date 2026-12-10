@@ -670,7 +670,12 @@ function toSrt(segments: Segment[]): string {
 
 function toVtt(segments: Segment[]): string {
   const body = segments
-    .map((seg) => `${srtTime(seg.start, ".")} --> ${srtTime(seg.end, ".")}\n${seg.text}\n`)
+    .map((seg) => {
+      // A blank line ends the cue, and WebVTT treats angle brackets as markup.
+      const text = seg.text.split(/\r\n?|\n/).filter((line) => line.trim()).join("\n")
+        .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      return `${srtTime(seg.start, ".")} --> ${srtTime(seg.end, ".")}\n${text}\n`;
+    })
     .join("\n");
   return `WEBVTT\n\n${body}`;
 }
