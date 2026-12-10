@@ -9,8 +9,8 @@ import { dirname, join, resolve } from "node:path";
 import { before, describe, it } from "node:test";
 import { fakeTranscribe, makeVideo, tempDir } from "./local-test-helpers.mjs";
 
-const local = await import(resolve("dist/local/commands.js"));
-const media = await import(resolve("dist/local/media.js"));
+const local = await import("../dist/local/commands.js");
+const media = await import("../dist/local/media.js");
 
 function captureIo() {
   const io = {
@@ -492,7 +492,7 @@ describe("output folders (M5, L3, L10)", () => {
     assert.ok(existsSync(input));
   });
 
-  it("creates take folders readable by their owner only", async () => {
+  it("creates take folders with owner-only POSIX permissions", { skip: process.platform === "win32" }, async () => {
     const { env: e } = env();
     const explicit = await local.claimOutDir(join(tempDir(), "a", "b"), e);
     assert.equal(statSync(explicit).mode & 0o777, 0o700);

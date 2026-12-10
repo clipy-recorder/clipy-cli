@@ -5,7 +5,7 @@
 // local edition's own CLI tests.
 import assert from "node:assert/strict";
 import { existsSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import {
   RULES_ONLY,
@@ -24,8 +24,8 @@ import {
   validatorAvailable,
 } from "./local-test-helpers.mjs";
 
-const { momentInteractions, processRecording, narrationSegments, narrationMoments, dataBoundary, boundedSegments } = await import(resolve("dist/local/pipeline.js"));
-const { renderLocalArec } = await import(resolve("dist/local/arec.js"));
+const { momentInteractions, processRecording, narrationSegments, narrationMoments, dataBoundary, boundedSegments } = await import("../dist/local/pipeline.js");
+const { renderLocalArec } = await import("../dist/local/arec.js");
 
 let videos;
 let short;
