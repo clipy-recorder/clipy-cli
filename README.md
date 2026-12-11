@@ -307,7 +307,33 @@ untrusted content, exactly like a recording's.
 
 `clipy proof` is the dependency-light handoff for coding agents. The agent keeps
 using whatever browser, computer-use, simulator, or test tool it already has;
-Clipy only assembles and uploads the evidence.
+Clipy assembles the evidence for local review or uploads it for sharing.
+
+### Build proof locally before sharing
+
+If you already have screenshots, Clipy can package them without attaching to
+the browser. For a first-visit check, capture the same route and viewport in a
+returning session and a fresh browser context. Label what each screenshot shows:
+
+```bash
+clipy proof --local \
+  --frame returning.png --caption "Returning visitor: Continue registration" \
+  --frame first-visit.png --caption "First-time visitor: Start registration" \
+  --hold 2 --out ./proof-review --json
+```
+
+Open `proof-review/recording.arec` to inspect the captions and timestamped
+frames, and `proof-review/recording.mp4` to watch the sequence. The `arec` and
+`video` fields in the JSON output give the corresponding absolute paths. This
+workflow uses ffmpeg and ffprobe and requires no Clipy account. Choose an empty
+output directory away from the input screenshots. The screenshots may come
+from a hosted browser; `--local` applies to how Clipy processes the saved files.
+
+For the capture itself, use a fresh [Playwright browser context](https://playwright.dev/docs/browser-contexts)
+for an automated check or a [separate browser desktop](https://cloudbrowser.tv/browser-in-browser)
+if you want to inspect the page manually while keeping your original session open.
+
+### Share proof through Clipy
 
 Turn saved screenshots into one short proof video:
 
@@ -967,8 +993,10 @@ clipy record --local --max 120                 # the screen, until Enter, Ctrl-C
 clipy record --local --virtual-display --max 30  # Linux: a private Xvfb screen
 clipy record --local --url http://localhost:3000 --for 20 --note "8: clicked Save"
 clipy context import demo.mov --local          # a recording you already have
-clipy proof --frame before.png --frame after.png --caption "Before" --caption "After" --local
 ```
+
+See [Build proof locally before sharing](#build-proof-locally-before-sharing)
+to turn screenshots into a local AREC folder.
 
 The last line printed is the absolute path of `recording.arec`; with `--json` you
 get one object: `{ok, local, arec, dir, video, durationMs, moments, frames, planner,
