@@ -274,6 +274,15 @@ try {
   assert.notEqual(noDisplay.code, 0);
   assert.match(noDisplay.stderr, /--virtual-display/);
 
+  // Wayland without XWayland: don't leave users with a generic missing-X error.
+  const waylandNoDisplay = await run(["sources"], {
+    XDG_SESSION_TYPE: "wayland",
+    WAYLAND_DISPLAY: "wayland-0",
+  });
+  assert.notEqual(waylandNoDisplay.code, 0);
+  assert.match(waylandNoDisplay.stderr, /native application windows/);
+  assert.match(waylandNoDisplay.stderr, /X11 session/);
+
   // A private display, recorded whole; `session run` hands the driver DISPLAY.
   const started = await run(["session", "start", "--source", "screen", "--virtual-display", "--width", "640", "--height", "480", "--title", "Agent screen", "--json"]);
   assert.equal(started.code, 0, started.stderr);
@@ -488,6 +497,24 @@ try {
       const listed = JSON.parse(sources.stdout);
       const target = listed.windows.find((w) => w.app_name.toLowerCase().includes("xmessage") || w.title.includes("xmessage"));
       assert.ok(target, `xmessage listed: ${sources.stdout}`);
+
+      // XWayland windows remain enumerable; explicitly label the native-Wayland limitation.
+      const waylandJson = await run(["sources", "--x-display", vd.display, "--json"], {
+        XDG_SESSION_TYPE: "wayland",
+        WAYLAND_DISPLAY: "wayland-0",
+      });
+      assert.equal(waylandJson.code, 0, waylandJson.stderr);
+      const waylandListed = JSON.parse(waylandJson.stdout);
+      assert.ok(waylandListed.windows.some((w) => w.id === target.id));
+      assert.match(waylandListed.windowsHint, /only XWayland windows can be listed and captured/);
+      assert.match(waylandListed.windowsHint, /native Wayland windows are unavailable/i);
+
+      const waylandText = await run(["sources", "--x-display", vd.display], {
+        XDG_SESSION_TYPE: "wayland",
+        WAYLAND_DISPLAY: "wayland-0",
+      });
+      assert.equal(waylandText.code, 0, waylandText.stderr);
+      assert.match(waylandText.stdout, /only XWayland windows can be listed and captured/);
       const startedWin = await run(["session", "start", "--source", "screen", "--x-display", vd.display, "--window", String(target.id), "--json"]);
       assert.equal(startedWin.code, 0, startedWin.stderr);
       assert.equal(JSON.parse(startedWin.stdout).source.id, target.id);
