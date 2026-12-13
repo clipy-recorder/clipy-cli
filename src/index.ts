@@ -1056,6 +1056,8 @@ ${c.bold("AGENTS")}
                                     Replace a transcript with agent-authored
                                     JSON ({segments} or {plaintext}); regenerates
                                     the summary ${c.dim("(needs the \"ingest\" permission)")}
+                                    HTTP errors show status and local guidance.
+                                    Server error text is omitted.
   mcp                               Run the Clipy MCP server (wraps: npx -y @clipy/mcp)
 
 ${c.bold("GLOBAL FLAGS")}
@@ -9456,6 +9458,15 @@ function cmdGuide(json: boolean): void {
   });
 }
 
+function isJsonObject(value: unknown): value is Json {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isReplacementSegment(value: unknown): value is Segment {
+  return isJsonObject(value) && Number.isFinite(value.start) && Number.isFinite(value.end)
+    && typeof value.text === "string";
+}
+
 /** transcript --replace: PUT agent-authored transcript content. */
 async function cmdTranscriptReplace(
   ctx: Ctx,
@@ -9468,40 +9479,92 @@ async function cmdTranscriptReplace(
   }
   const pid = encodeURIComponent(normalizeId(id, ctx));
   let raw: string;
-  if (file === "-") {
-    raw = readFileSync(0, "utf8");
-  } else {
-    raw = readFileSync(resolve(file), "utf8");
-  }
-  let payload: Json;
   try {
-    payload = JSON.parse(raw) as Json;
-  } catch {
-    die("replace file must be JSON: {segments:[{start,end,text}...]} or {plaintext:\"...\"}", 2);
+    raw = readFileSync(file === "-" ? 0 : resolve(file), "utf8");
+  } catch (error) {
+    const input = file === "-" ? "stdin" : JSON.stringify(file);
+    const reason = (error as NodeJS.ErrnoException).code === "ENOENT"
+      ? "file not found. Check the path and try again."
+      : "Provide a readable JSON file, or pipe JSON with --replace -.";
+    die(`cannot read transcript replacement input ${input}: ${reason}`, 2);
   }
+  let payload: unknown;
+  try {
+    payload = JSON.parse(raw);
+  } catch {
+    die("transcript replacement input must be valid JSON", 2);
+  }
+  if (!isJsonObject(payload)) {
+    die("transcript replacement input must be a JSON object", 2);
+  }
+  const { plaintext, segments } = payload;
+  if (plaintext === undefined && segments === undefined) {
+    die("transcript replacement JSON must include plaintext or segments", 2);
+  }
+  if (plaintext !== undefined && typeof plaintext !== "string") {
+    die("transcript replacement plaintext must be a string", 2);
+  }
+  if (segments !== undefined && (!Array.isArray(segments) || !segments.every(isReplacementSegment))) {
+    die("transcript replacement segments must be an array of objects with numeric start and end and string text", 2);
+  }
+
   const key = requireKey(ctx);
-  const res = await fetch(`${ctx.apiUrl}/api/v1/recordings/${pid}/transcript`, {
-    method: "PUT",
-    headers: {
-      Authorization: `Bearer ${key}`,
-      "Content-Type": "application/json",
-      "User-Agent": `clipy-cli/${VERSION}`,
-    },
-    body: JSON.stringify({ ...payload, expectedRevision: revision }),
-  });
-  const text = await res.text();
-  let body: Json = {};
+  const requestBody = JSON.stringify({ ...payload, expectedRevision: revision });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  let res: Response | undefined;
+  let text: string | undefined;
   try {
-    body = text ? (JSON.parse(text) as Json) : {};
+    res = await fetch(`${ctx.apiUrl}/api/v1/recordings/${pid}/transcript`, {
+      method: "PUT",
+      redirect: "manual",
+      headers: {
+        Authorization: `Bearer ${key}`,
+        "Content-Type": "application/json",
+        "User-Agent": `clipy-cli/${VERSION}`,
+      },
+      body: requestBody,
+      signal: controller.signal,
+    });
+    if (res.ok) {
+      text = await res.text();
+    } else {
+      // Status is enough for local diagnostics. Stop receiving the unread body.
+      controller.abort();
+      text = "";
+    }
   } catch {
-    body = { raw: text };
+    // An incomplete exchange may still have applied the replacement.
+  } finally {
+    clearTimeout(timer);
   }
+  if (!res || text === undefined) {
+    const reason = controller.signal.aborted
+      ? `timed out after ${FETCH_TIMEOUT_MS / 1000}s`
+      : "connection failed or was interrupted";
+    const status = res ? ` (HTTP ${res.status})` : "";
+    die(`transcript replacement request ${reason}${status}. The server may have applied the replacement. Re-read the transcript and its revision before retrying.`);
+  }
+
   if (!res.ok) {
-    const msg = (typeof body.error === "string" && body.error) || `Clipy API error ${res.status}`;
+    if ([301, 302, 303, 307, 308].includes(res.status)) {
+      die(`transcript replacement received HTTP ${res.status} redirect. Verify and use the canonical API URL (--api-url or CLIPY_API_URL). Re-read the transcript and its revision before retrying.`);
+    }
+    const msg = `Clipy API error ${res.status}`;
     if (res.status === 403) {
       die(`${msg}\nYour API key needs the "ingest" permission (clipy.online/settings/api-keys).`);
     }
+    if (res.status === 409) {
+      die(`${msg}: transcript revision conflict. Re-read the current transcript and its revision with \`clipy transcript <id> --json\` before retrying.`);
+    }
     die(msg);
+  }
+
+  let body: unknown;
+  try {
+    body = text ? JSON.parse(text) : {};
+  } catch {
+    body = { raw: text };
   }
   printJson(body);
 }
