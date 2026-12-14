@@ -9712,6 +9712,11 @@ async function main(): Promise<void> {
     const n = parseInt(String(v ?? ""), 10);
     return Number.isFinite(n) && n > 0 ? n : dflt;
   };
+  /** Parse a numeric flag value, returning NaN for empty/whitespace strings so `Number("") === 0` never bypasses `>= 0` checks. */
+  const parseNumericFlag = (v: unknown): number => {
+    const s = String(v ?? "").trim();
+    return s === "" ? Number.NaN : Number(s);
+  };
 
   // Auth-capture flags seed a logged-in session into headless web capture; they
   // don't apply to --source mac-screen (which records the real, already-signed-in
@@ -9777,6 +9782,12 @@ async function main(): Promise<void> {
   // errors do: one {ok:false, code:"usage_error", …} object on stdout.
   const usageFail: (message: string, exitCode?: number) => never = (message) =>
     failure({ json, die }, "usage_error", message, "Fix the arguments; `clipy guide --json` lists every command's flags.", 2);
+  const optWholeNumber = (v: unknown, flag: string, suffix = ""): number | undefined => {
+    if (v === undefined) return undefined;
+    const n = parseNumericFlag(v);
+    if (!Number.isInteger(n) || n < 0) usageFail(`${flag} must be a whole number${suffix}`, 2);
+    return n;
+  };
 
   switch (command) {
     case "login":
@@ -10060,20 +10071,19 @@ async function main(): Promise<void> {
     case "comment": {
       if (!rest[0]) usageFail('usage: clipy comment <id|url> "<text>" [--at <seconds> | --reply-to <comment-id>]', 2);
       const at = values.at as string | undefined;
+      const atSeconds = at === undefined ? undefined : parseNumericFlag(at);
+      if (atSeconds !== undefined && (!Number.isFinite(atSeconds) || atSeconds < 0)) {
+        usageFail("--at must be a non-negative number of seconds");
+      }
       await cmdComment(libraryDeps(ctx, json), rest[0], rest.slice(1).join(" "), {
-        atSeconds:
-          at === undefined
-            ? undefined
-            : Number.isFinite(Number(at)) && Number(at) >= 0
-              ? Number(at)
-              : usageFail("--at must be a non-negative number of seconds"),
+        atSeconds,
         replyTo: values["reply-to"] as string | undefined,
       });
       return;
     }
     case "analytics": {
       if (!rest[0]) usageFail("usage: clipy analytics <id|url> [--range <days>] [--json]", 2);
-      const range = values.range === undefined ? undefined : Number(values.range);
+      const range = values.range === undefined ? undefined : parseNumericFlag(values.range);
       if (range !== undefined && (!Number.isInteger(range) || range < 1 || range > 365)) {
         usageFail("--range must be a whole number of days from 1 to 365", 2);
       }
@@ -10083,12 +10093,6 @@ async function main(): Promise<void> {
     case "diagnostics":
     case "logs": {
       if (!rest[0]) usageFail("usage: clipy diagnostics <id|url> [--errors] [--console] [--network] [--levels warn,error] [--status 5xx|4xx|failed|404] [--method M] [--host h] [--json]", 2);
-      const optInt = (v: unknown, flag: string): number | undefined => {
-        if (v === undefined) return undefined;
-        const n = Number(v);
-        if (!Number.isInteger(n) || n < 0) usageFail(`${flag} must be a whole number`, 2);
-        return n;
-      };
       await cmdDiagnostics(libraryDeps(ctx, json), rest[0], {
         console: Boolean(values.console),
         network: Boolean(values.network),
@@ -10098,30 +10102,24 @@ async function main(): Promise<void> {
         method: values.method as string | undefined,
         host: values.host as string | undefined,
         bodies: values.bodies as string | undefined,
-        limit: optInt(values.limit, "--limit"),
-        after: optInt(lastValue(values.after), "--after"),
+        limit: optWholeNumber(values.limit, "--limit"),
+        after: optWholeNumber(lastValue(values.after), "--after"),
       });
       return;
     }
     case "interactions": {
       if (!rest[0]) usageFail("usage: clipy interactions <id|url> [--types click,dwell,…] [--from-ms N] [--to-ms N] [--limit N] [--cursor C] [--json]", 2);
-      const optMs = (v: unknown, flag: string): number | undefined => {
-        if (v === undefined) return undefined;
-        const n = Number(v);
-        if (!Number.isInteger(n) || n < 0) usageFail(`${flag} must be a whole number of milliseconds`, 2);
-        return n;
-      };
       await cmdInteractions(libraryDeps(ctx, json), rest[0], {
         types: values.types as string | undefined,
-        fromMs: optMs(values["from-ms"], "--from-ms"),
-        toMs: optMs(values["to-ms"], "--to-ms"),
-        limit: optMs(values.limit, "--limit"),
+        fromMs: optWholeNumber(values["from-ms"], "--from-ms", " of milliseconds"),
+        toMs: optWholeNumber(values["to-ms"], "--to-ms", " of milliseconds"),
+        limit: optWholeNumber(values.limit, "--limit", " of milliseconds"),
         cursor: (values.cursor as string | undefined) || undefined,
       });
       return;
     }
     case "recheck": {
-      const numFlag = (v: unknown, fallback: number): number => (v === undefined ? fallback : Number(v));
+      const numFlag = (v: unknown, fallback: number): number => (v === undefined ? fallback : parseNumericFlag(v));
       await cmdRecheck(recheckDeps(ctx, json), rest[0], {
         startUrl: (values.url as string | undefined)?.trim() || undefined,
         outDir: (values.out as string | undefined)?.trim() || undefined,
@@ -10132,7 +10130,7 @@ async function main(): Promise<void> {
         maxSteps: numFlag(values["max-steps"], RECHECK_MAX_STEPS),
         failOnDivergence: Boolean(values["fail-on-divergence"]),
         allowDestructive: Boolean(values["allow-destructive"]),
-        port: values.port === undefined ? undefined : Number(values.port),
+        port: values.port === undefined ? undefined : parseNumericFlag(values.port),
       });
       return;
     }
