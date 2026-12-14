@@ -341,6 +341,19 @@ try {
   r = await run(["comment", "rec-1", "x", "--at", "soon", "--json"]);
   assert.equal(r.code, 2);
   assert.equal(JSON.parse(r.stdout).code, "usage_error");
+  // Empty/whitespace numeric flags must be rejected rather than coerced to 0 by Number("").
+  for (const args of [
+    ["comment", "rec-1", "x", "--at", "", "--json"],
+    ["comment", "rec-1", "x", "--at", "   ", "--json"],
+    ["diagnostics", "rec-1", "--limit", "", "--json"],
+    ["diagnostics", "rec-1", "--after", " ", "--json"],
+    ["interactions", "rec-1", "--from-ms", "", "--json"],
+    ["recheck", "rec-1", "--plan", "--settle-ms", "", "--json"],
+  ]) {
+    const emptyFlag = await run(args);
+    assert.equal(emptyFlag.code, 2, `expected usage_error for ${args.join(" ")}`);
+    assert.equal(JSON.parse(emptyFlag.stdout).code, "usage_error");
+  }
   r = await run(["analytics", "rec-1", "--range", "0", "--json"]);
   assert.equal(r.code, 2);
   assert.equal(JSON.parse(r.stdout).code, "usage_error");
