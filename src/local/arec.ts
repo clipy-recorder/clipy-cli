@@ -11,6 +11,7 @@
  * context-core.
  */
 import { AREC_VERSION, renderArecIdentity } from "../context-core/index.js";
+import { shellArg } from "../context/shellArg.js";
 import type { TranscriptSegment } from "./ports.js";
 
 export type ArecState = "preparing" | "complete" | "partial" | "failed";
@@ -157,8 +158,7 @@ function arecSource(source: string | undefined): string | undefined {
  * Clipy account; the people who watch the link do not.
  */
 export function shareLine(videoPath = "recording.mp4"): string {
-  const arg = /[\s"'$`\\]/.test(videoPath) ? JSON.stringify(videoPath) : videoPath;
-  return `Want a share link anyone can watch, with no signup to watch? Run: clipy upload ${arg}`;
+  return `Want a share link anyone can watch, with no signup to watch? Run: clipy upload ${shellArg(videoPath)}`;
 }
 
 export const SHARE_LINE = shareLine();
