@@ -456,4 +456,17 @@ describe("what the AREC says about data (L9)", () => {
     assert.ok(many.includes("0 clicks (at most the first 200"));
     assert.ok(!one.includes("—") && !many.includes("—"));
   });
+
+  it("quotes the share hint's path so it pastes as written", async () => {
+    const { spawnSync } = await import("node:child_process");
+    const { shareLine } = await import("../dist/local/arec.js");
+    const arg = (path) => shareLine(path).split("Run: clipy upload ")[1];
+    assert.equal(arg("recording.mp4"), "recording.mp4");
+    // A Windows path keeps single backslashes.
+    assert.equal(arg("C:\\Users\\Ada Lovelace\\clipy\\recording.mp4"), "'C:\\Users\\Ada Lovelace\\clipy\\recording.mp4'");
+    // An --out folder can hold shell syntax; pasting the hint must not run it.
+    const hostile = "/home/u/$(touch pwned) `id` it's/recording.mp4";
+    const echoed = spawnSync("bash", ["-c", `printf %s ${arg(hostile)}`], { encoding: "utf8" });
+    assert.equal(echoed.stdout, hostile);
+  });
 });

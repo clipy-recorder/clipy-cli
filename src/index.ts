@@ -86,6 +86,7 @@ import { cmdContextImport } from "./context/importCmd.js";
 import { parseFrameAt } from "./context/frameAt.js";
 import { cmdContextRead } from "./context/readCmd.js";
 import { ImportError, errorEnvelope } from "./context/errors.js";
+import { shellArg } from "./context/shellArg.js";
 import {
   canonicalXUrl,
   chooseVideo,
@@ -6242,7 +6243,7 @@ function reportLocalBridgeResult(result: Record<string, unknown>, json: boolean,
   }
   process.stderr.write(
     `Done in ${app} (${out.status}). Nothing was uploaded. Give your AI agent the path below.\n` +
-      `Want a share link anyone can watch, with no signup to watch? Run: clipy upload ${JSON.stringify(out.video)}\n`,
+      `Want a share link anyone can watch, with no signup to watch? Run: clipy upload ${shellArg(out.video)}\n`,
   );
   process.stdout.write(`${out.arec}\n`);
 }
@@ -7448,7 +7449,7 @@ function reportLocalSessionResult(result: ReturnType<typeof LocalResultJson>, js
     `Done: ${result.frames} screenshot${result.frames === 1 ? "" : "s"}, ${result.transcript.segments} transcript segment${
       result.transcript.segments === 1 ? "" : "s"
     }. Nothing was uploaded. Give your AI agent the path below.\n` +
-      `Want a share link anyone can watch, with no signup to watch? Run: clipy upload ${JSON.stringify(result.video)}\n`,
+      `Want a share link anyone can watch, with no signup to watch? Run: clipy upload ${shellArg(result.video)}\n`,
   );
   process.stdout.write(`${result.arec}\n`);
 }
