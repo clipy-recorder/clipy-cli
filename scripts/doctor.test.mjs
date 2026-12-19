@@ -75,8 +75,13 @@ function byName(json) {
 
 /** A stand-in Clipy agent bridge on a Unix socket that answers `status` with a
  *  given appVersion — lets us exercise doctor's socket + live-handshake checks. */
+
 function startMockBridgeSocket(appVersion) {
-  const sockPath = join(mkdtempSync(join(tmpdir(), "clipy-sock-")), "bridge.sock");
+  const sockPath =
+    process.platform === "win32"
+      ? `\\\\.\\pipe\\clipy-bridge-${process.pid}-${Date.now()}`
+      : join(mkdtempSync(join(tmpdir(), "clipy-sock-")), "bridge.sock");
+
   const srv = createNetServer((conn) => {
     let buf = "";
     conn.on("data", (d) => {
@@ -85,14 +90,28 @@ function startMockBridgeSocket(appVersion) {
       conn.write(
         JSON.stringify({
           ok: true,
-          data: { appVersion, protocolVersion: 1, phase: "Idle", signedIn: true, agentSession: null },
+          data: {
+            appVersion,
+            protocolVersion: 1,
+            phase: "Idle",
+            signedIn: true,
+            agentSession: null,
+          },
         }) + "\n",
       );
       conn.end();
     });
   });
-  return new Promise((resolve) => srv.listen(sockPath, () => resolve({ srv, sockPath })));
+
+  return new Promise((resolve, reject) => {
+    srv.once("error", reject);
+    srv.listen(sockPath, () => {
+      srv.removeListener("error", reject);
+      resolve({ srv, sockPath });
+    });
+  });
 }
+
 
 let failures = 0;
 async function test(name, fn) {
