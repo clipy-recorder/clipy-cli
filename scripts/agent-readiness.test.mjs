@@ -48,7 +48,7 @@ const dateResult = await waitForAgentContext(
   async () => dateResponses.shift(),
   {
     timeoutMs: 10_000,
-    now: () => 0,
+    now: Date.now,
     sleep: async (ms) => dateDelays.push(ms),
   },
 );
