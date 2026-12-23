@@ -95,6 +95,24 @@ type Input =
   | { kind: "local"; path: string }
   | { kind: "url"; url: string };
 
+/**
+ * Adds https:// to a YouTube or Loom link pasted without it (browsers hide the
+ * scheme, so `youtube.com/watch?v=…` is what people type). Anything else comes
+ * back unchanged, and a local file with the same spelling wins over the link.
+ */
+export function normalizeVideoLink(raw: string): string {
+  const candidate = `https://${raw.trim()}`;
+  let host: string;
+  try {
+    // De-escaped only to read the host; the parsers handle the rest.
+    host = new URL(candidate.replace(/\\/g, "")).hostname;
+  } catch {
+    return raw;
+  }
+  if (!isYoutubeHost(host) && !isLoomHost(host)) return raw;
+  return existsSync(resolve(raw.trim())) ? raw : candidate;
+}
+
 function classifyInput(raw: string): Input {
   const trimmed = raw.trim();
   // Shell-escaped input (`watch\?v\=…`) still has to be recognised as YouTube,
@@ -139,8 +157,8 @@ function classifyInput(raw: string): Input {
 
   throw new ImportError(
     "source_unreadable",
-    `could not read "${raw}" — it is neither a YouTube URL nor a readable local file.`,
-    `Check the path exists, or pass a YouTube URL: clipy context import "https://www.youtube.com/watch?v=<id>"`,
+    `could not read "${raw}" — it is not a YouTube, Loom or X link, or a readable local file.`,
+    `Check the path exists, or pass a video link: clipy context import "https://www.youtube.com/watch?v=<id>"`,
   );
 }
 
@@ -1288,7 +1306,8 @@ export function singleImportJson(result: SingleImport, opts: Pick<ImportOptions,
   };
 }
 
-export async function cmdContextImport(target: string, opts: ImportOptions): Promise<void> {
+export async function cmdContextImport(rawTarget: string, opts: ImportOptions): Promise<void> {
+  const target = normalizeVideoLink(rawTarget);
   const playlistId = parseYoutubePlaylistId(target);
   if (opts.playlist && !playlistId) {
     throw new ImportError(
