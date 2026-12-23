@@ -17,12 +17,11 @@ import { mcpSnippetFor, registerConfigMcpServer } from "./setupConfig.js";
 import {
   CLIPY_MARKETPLACE_NAME,
   CLIPY_MARKETPLACE_SOURCE,
+  CLIPY_MCP,
   CLIPY_PLUGINS,
-  MCP_ARGS,
-  MCP_COMMAND,
-  MCP_SERVER_NAME,
   type CommandResult,
   type McpRegistration,
+  type McpServerEntry,
   type PluginInstall,
   type PluginSetup,
   type SetupEnv,
@@ -105,21 +104,25 @@ export function skillPathFor(target: SetupTarget, env: SetupEnv): string {
 // ---------------------------------------------------------------------------
 
 /** The agent's own MCP subcommand, when it has one that writes a global config. */
-function agentCliCommand(target: SetupTarget): readonly string[] | null {
+function agentCliCommand(target: SetupTarget, server: McpServerEntry): readonly string[] | null {
   switch (target) {
     // `--scope user` is what makes Clipy show up in every project; the default
     // `local` scope is why a server "disappears" in another repo.
     case "claude":
-      return ["claude", "mcp", "add", "--scope", "user", MCP_SERVER_NAME, "--", MCP_COMMAND, ...MCP_ARGS];
+      return ["claude", "mcp", "add", "--scope", "user", server.name, "--", server.command, ...server.args];
     case "codex":
-      return ["codex", "mcp", "add", MCP_SERVER_NAME, "--", MCP_COMMAND, ...MCP_ARGS];
+      return ["codex", "mcp", "add", server.name, "--", server.command, ...server.args];
     default:
       return null;
   }
 }
 
-export async function registerMcpServer(target: SetupTarget, env: SetupEnv): Promise<McpRegistration> {
-  const argv = agentCliCommand(target);
+export async function registerMcpServer(
+  target: SetupTarget,
+  env: SetupEnv,
+  server: McpServerEntry = CLIPY_MCP,
+): Promise<McpRegistration> {
+  const argv = agentCliCommand(target, server);
   if (argv) {
     const printable = argv.join(" ");
     const result = await env.run(argv[0], argv.slice(1));
@@ -138,7 +141,7 @@ export async function registerMcpServer(target: SetupTarget, env: SetupEnv): Pro
       // Re-running setup is expected (a version bump, a second project), and an
       // agent that treats "already there" as failure will loop on it.
       if (/already exists|already configured/i.test(output)) {
-        const verified = await verifyAgentCliRegistration(target, env);
+        const verified = await verifyAgentCliRegistration(target, env, server);
         if (verified) {
           return { method: "agent-cli", path: null, changed: false, alreadyPresent: true, command: printable };
         }
@@ -147,7 +150,7 @@ export async function registerMcpServer(target: SetupTarget, env: SetupEnv): Pro
           path: null,
           changed: false,
           alreadyPresent: true,
-          command: replacementCommand(target, printable),
+          command: replacementCommand(target, printable, server),
           reason: "an existing Clipy MCP entry uses a different command or could not be verified",
         };
       }
@@ -163,7 +166,7 @@ export async function registerMcpServer(target: SetupTarget, env: SetupEnv): Pro
     return { method: "agent-cli", path: null, changed: true, alreadyPresent: false, command: printable };
   }
 
-  const configured = registerConfigMcpServer(target, env);
+  const configured = registerConfigMcpServer(target, env, server);
   if (configured) return configured;
 
   return {
@@ -171,21 +174,21 @@ export async function registerMcpServer(target: SetupTarget, env: SetupEnv): Pro
     path: null,
     changed: false,
     alreadyPresent: false,
-    snippet: mcpSnippetFor(target, env),
+    snippet: mcpSnippetFor(target, env, server),
     reason: "this agent has no known MCP config location",
   };
 }
 
-function replacementCommand(target: SetupTarget, addCommand: string): string {
+function replacementCommand(target: SetupTarget, addCommand: string, server: McpServerEntry): string {
   const removeCommand =
     target === "claude"
-      ? `claude mcp remove ${MCP_SERVER_NAME} --scope user`
-      : `codex mcp remove ${MCP_SERVER_NAME}`;
+      ? `claude mcp remove ${server.name} --scope user`
+      : `codex mcp remove ${server.name}`;
   return `${removeCommand} && ${addCommand}`;
 }
 
-async function verifyAgentCliRegistration(target: SetupTarget, env: SetupEnv): Promise<boolean> {
-  const args = target === "codex" ? ["mcp", "get", MCP_SERVER_NAME, "--json"] : ["mcp", "get", MCP_SERVER_NAME];
+async function verifyAgentCliRegistration(target: SetupTarget, env: SetupEnv, server: McpServerEntry): Promise<boolean> {
+  const args = target === "codex" ? ["mcp", "get", server.name, "--json"] : ["mcp", "get", server.name];
   const result = await env.run(target, args);
   if (result.code !== 0 || result.spawnError) return false;
   if (target === "claude") {
@@ -196,29 +199,29 @@ async function verifyAgentCliRegistration(target: SetupTarget, env: SetupEnv): P
     return (
       scope?.startsWith("User config") === true &&
       transport === "stdio" &&
-      command === MCP_COMMAND &&
-      JSON.stringify(cliArgs) === JSON.stringify(MCP_ARGS)
+      command === server.command &&
+      JSON.stringify(cliArgs) === JSON.stringify(server.args)
     );
   }
   try {
-    return containsOfficialCommand(JSON.parse(result.stdout) as unknown);
+    return containsServer(JSON.parse(result.stdout) as unknown, server);
   } catch {
     return false;
   }
 }
 
-function containsOfficialCommand(value: unknown): boolean {
+function containsServer(value: unknown, server: McpServerEntry): boolean {
   if (!value || typeof value !== "object") return false;
-  if (Array.isArray(value)) return value.some(containsOfficialCommand);
+  if (Array.isArray(value)) return value.some((v) => containsServer(v, server));
   const record = value as Record<string, unknown>;
   if (
     record.type === "stdio" &&
-    record.command === MCP_COMMAND &&
-    JSON.stringify(record.args) === JSON.stringify(MCP_ARGS)
+    record.command === server.command &&
+    JSON.stringify(record.args) === JSON.stringify(server.args)
   ) {
     return true;
   }
-  return Object.values(record).some(containsOfficialCommand);
+  return Object.values(record).some((v) => containsServer(v, server));
 }
 
 // ---------------------------------------------------------------------------

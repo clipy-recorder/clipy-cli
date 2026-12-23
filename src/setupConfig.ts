@@ -13,10 +13,9 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import {
-  MCP_ARGS,
-  MCP_COMMAND,
-  MCP_SERVER_NAME,
+  CLIPY_MCP,
   type McpRegistration,
+  type McpServerEntry,
   type SetupEnv,
   type SetupTarget,
 } from "./setupTypes.js";
@@ -33,8 +32,8 @@ interface JsonConfig {
   unparseable: boolean;
 }
 
-function configFilePlan(target: SetupTarget, env: SetupEnv): ConfigFilePlan | null {
-  const stdio = { command: MCP_COMMAND, args: [...MCP_ARGS] };
+function configFilePlan(target: SetupTarget, env: SetupEnv, server: McpServerEntry): ConfigFilePlan | null {
+  const stdio = { command: server.command, args: [...server.args] };
   switch (target) {
     case "cursor":
       return { candidates: [join(env.home, ".cursor", "mcp.json")], root: "mcpServers", entry: stdio };
@@ -49,7 +48,7 @@ function configFilePlan(target: SetupTarget, env: SetupEnv): ConfigFilePlan | nu
       return {
         candidates: [join(base, "opencode", "opencode.json"), join(base, "opencode", "opencode.jsonc")],
         root: "mcp",
-        entry: { type: "local", command: [MCP_COMMAND, ...MCP_ARGS], enabled: true },
+        entry: { type: "local", command: [server.command, ...server.args], enabled: true },
       };
     }
     default:
@@ -57,11 +56,11 @@ function configFilePlan(target: SetupTarget, env: SetupEnv): ConfigFilePlan | nu
   }
 }
 
-export function mcpSnippetFor(target: SetupTarget, env: SetupEnv): string {
-  const plan = configFilePlan(target, env);
+export function mcpSnippetFor(target: SetupTarget, env: SetupEnv, server: McpServerEntry = CLIPY_MCP): string {
+  const plan = configFilePlan(target, env, server);
   const root = plan?.root ?? "mcpServers";
-  const entry = plan?.entry ?? { command: MCP_COMMAND, args: [...MCP_ARGS] };
-  return JSON.stringify({ [root]: { [MCP_SERVER_NAME]: entry } }, null, 2);
+  const entry = plan?.entry ?? { command: server.command, args: [...server.args] };
+  return JSON.stringify({ [root]: { [server.name]: entry } }, null, 2);
 }
 
 function readJsonConfig(path: string): JsonConfig {
@@ -106,51 +105,51 @@ function writeAtomicJson(path: string, value: Record<string, unknown>, previousR
   }
 }
 
-export function registerConfigMcpServer(target: SetupTarget, env: SetupEnv): McpRegistration | null {
-  const plan = configFilePlan(target, env);
+export function registerConfigMcpServer(target: SetupTarget, env: SetupEnv, server: McpServerEntry = CLIPY_MCP): McpRegistration | null {
+  const plan = configFilePlan(target, env, server);
   if (!plan) return null;
   const path = plan.candidates.find((candidate) => existsSync(candidate)) ?? plan.candidates[0];
   let config: JsonConfig;
   try {
     config = readJsonConfig(path);
   } catch (error) {
-    return manualResult(target, env, path, (error as Error).message);
+    return manualResult(target, env, server, path, (error as Error).message);
   }
   if (config.unparseable) {
-    return manualResult(target, env, path, `${path} is not plain JSON or is not a regular file`);
+    return manualResult(target, env, server, path, `${path} is not plain JSON or is not a regular file`);
   }
 
   const parsed = config.parsed ?? {};
   const existingRoot = parsed[plan.root];
   if (existingRoot !== undefined && (!existingRoot || typeof existingRoot !== "object" || Array.isArray(existingRoot))) {
-    return manualResult(target, env, path, `the existing ${plan.root} value is not an object`);
+    return manualResult(target, env, server, path, `the existing ${plan.root} value is not an object`);
   }
   const servers = (existingRoot ?? {}) as Record<string, unknown>;
-  if (JSON.stringify(servers[MCP_SERVER_NAME] ?? null) === JSON.stringify(plan.entry)) {
+  if (JSON.stringify(servers[server.name] ?? null) === JSON.stringify(plan.entry)) {
     return { method: "config-file", path, changed: false, alreadyPresent: true };
   }
 
-  const next = { ...parsed, [plan.root]: { ...servers, [MCP_SERVER_NAME]: plan.entry } };
+  const next = { ...parsed, [plan.root]: { ...servers, [server.name]: plan.entry } };
   try {
     writeAtomicJson(path, next, config.raw);
   } catch (error) {
-    return manualResult(target, env, path, (error as Error).message);
+    return manualResult(target, env, server, path, (error as Error).message);
   }
   return {
     method: "config-file",
     path,
     changed: true,
-    alreadyPresent: MCP_SERVER_NAME in servers,
+    alreadyPresent: server.name in servers,
   };
 }
 
-function manualResult(target: SetupTarget, env: SetupEnv, path: string, reason: string): McpRegistration {
+function manualResult(target: SetupTarget, env: SetupEnv, server: McpServerEntry, path: string, reason: string): McpRegistration {
   return {
     method: "manual",
     path,
     changed: false,
     alreadyPresent: false,
-    snippet: mcpSnippetFor(target, env),
+    snippet: mcpSnippetFor(target, env, server),
     reason,
   };
 }

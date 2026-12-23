@@ -297,7 +297,7 @@ export function renderLocalArec(input: ArecInput): string {
     });
     push("```json", JSON.stringify(json, null, 2), "```", "");
     push(
-      "Each moment names its evidence: a Flare highlight or pen drawing is a deliberate gesture and its frame is taken at the end of the gesture; a click or pointer rest is inferred from the sidecar; a spoken reference comes from the transcript. Overview samples, when present, are evenly spaced frames, not selected moments.",
+      "Each moment names its evidence: a Flare highlight or pen drawing is a deliberate gesture and its frame is taken at the end of the gesture; a click or pointer rest is inferred from the sidecar, and a click's frame is taken a moment after the click so it shows what the click did; a spoken reference comes from the transcript. Overview samples, when present, are evenly spaced frames, not selected moments.",
       "",
     );
     for (const f of input.frames) {

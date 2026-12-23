@@ -262,6 +262,28 @@ try {
   }
 
   // -------------------------------------------------------------------------
+  // 5a. A playlist imported as transcripts is opened again when --frames is
+  //     added: those videos have no frames yet, so they are not finished.
+  // -------------------------------------------------------------------------
+  {
+    const local = join(dir, "frames-later");
+    const first = await runCli([playlistUrl, "--output", local, "--json"]);
+    assert.equal(first.status, 0, first.stderr);
+    assert.equal(JSON.parse(first.stdout).imported, 2);
+
+    const same = await runCli([playlistUrl, "--output", local, "--json"]);
+    assert.equal(JSON.parse(same.stdout).skipped, 2, "without --frames a finished video stays finished");
+
+    const before = calls().length;
+    const withFrames = await runCli([playlistUrl, "--output", local, "--frames", "--json"]);
+    assert.equal(withFrames.status, 0, withFrames.stderr);
+    const env = JSON.parse(withFrames.stdout);
+    assert.equal(env.skipped, 0, "--frames reopens the videos that have no frames");
+    const downloads = calls().slice(before).filter((c) => c.includes("-f") && !c.includes("--sub-format"));
+    assert.ok(downloads.length >= 2, "and tries to download each of them");
+  }
+
+  // -------------------------------------------------------------------------
   // 5b. A run that stops early (sign-in wall on the first video, with --force)
   //     keeps the later videos an earlier run finished.
   // -------------------------------------------------------------------------

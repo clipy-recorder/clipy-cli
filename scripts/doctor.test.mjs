@@ -17,6 +17,7 @@ import { createServer } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { spawn } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -58,7 +59,7 @@ function writeBridge(fields) {
   writeFileSync(
     file,
     JSON.stringify({
-      socketPath: "/tmp/clipy-doctor-test.sock",
+      socketPath: localIpcPath("clipy-doctor-test"), // nothing listens here
       token: "test-token",
       pid: process.pid,
       appVersion: "0.1.41",
@@ -73,10 +74,21 @@ function byName(json) {
   return Object.fromEntries(json.checks.map((chk) => [chk.name, chk]));
 }
 
-/** A stand-in Clipy agent bridge on a Unix socket that answers `status` with a
- *  given appVersion — lets us exercise doctor's socket + live-handshake checks. */
+/** A local IPC endpoint the way the desktop app makes one: a Unix domain socket
+ *  in a fresh temp directory on macOS and Linux, a named pipe on Windows.
+ *  Windows cannot listen on a file path (Node maps it to a pipe name and the
+ *  listen fails with EACCES), so the bridge there is always `\\.\pipe\...`. */
+function localIpcPath(label) {
+  if (process.platform === "win32") {
+    return `\\\\.\\pipe\\${label}-${process.pid}-${randomBytes(6).toString("hex")}`;
+  }
+  return join(mkdtempSync(join(tmpdir(), `${label}-`)), "bridge.sock");
+}
+
+/** A stand-in Clipy agent bridge on a local socket or pipe that answers `status`
+ *  with a given appVersion — lets us exercise doctor's socket + live-handshake checks. */
 function startMockBridgeSocket(appVersion) {
-  const sockPath = join(mkdtempSync(join(tmpdir(), "clipy-sock-")), "bridge.sock");
+  const sockPath = localIpcPath("clipy-sock");
   const srv = createNetServer((conn) => {
     let buf = "";
     conn.on("data", (d) => {
@@ -91,7 +103,10 @@ function startMockBridgeSocket(appVersion) {
       conn.end();
     });
   });
-  return new Promise((resolve) => srv.listen(sockPath, () => resolve({ srv, sockPath })));
+  return new Promise((resolve, reject) => {
+    srv.once("error", reject);
+    srv.listen(sockPath, () => resolve({ srv, sockPath }));
+  });
 }
 
 let failures = 0;

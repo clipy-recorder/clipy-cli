@@ -234,7 +234,10 @@ function playlistRerunCommand(url: string, opts: ImportOptions): string {
   for (const tag of opts.tags) parts.push("--tag", quote(tag));
   if (opts.limit) parts.push("--limit", String(opts.limit));
   if (opts.sync) parts.push("--sync");
-  if (opts.sync && !opts.frames) parts.push("--no-frames");
+  if (!opts.frames) parts.push("--no-frames");
+  if (opts.forceFrames) parts.push("--frames");
+  if (opts.maxFrames !== undefined) parts.push("--max-frames", String(opts.maxFrames));
+  if (opts.keepVideo === false) parts.push("--no-keep-video");
   return parts.join(" ");
 }
 
@@ -332,7 +335,12 @@ export async function cmdPlaylistImport(playlistId: string, opts: ImportOptions)
       !prev.warnings?.length &&
       prevBundle &&
       existsSync(join(prevBundle, AREC_CANONICAL_FILENAME)) &&
-      (!opts.sync || prev.synced);
+      (!opts.sync || prev.synced) &&
+      // A playlist's videos are transcript-only until --frames asks for more.
+      // A video imported before that has no frames yet, so --frames is a
+      // reason to open it again. (With --sync the server decides, and zero
+      // frames can be its final answer.)
+      !(opts.forceFrames && opts.frames && !opts.sync && !prev.frames);
     if (alreadyDone && !opts.force) {
       Object.assign(entry, {
         status: "skipped",
@@ -356,6 +364,8 @@ export async function cmdPlaylistImport(playlistId: string, opts: ImportOptions)
       outputDir: playlistDir,
       bundleName: `${String(entry.position).padStart(width, "0")} - ${folderNameFromTitle(entry.title) || entry.id}`,
       ...(libraryFolder ? { folder: libraryFolder } : {}),
+      // A playlist is many downloads, so its videos get frames only with --frames.
+      inPlaylist: true,
       json: false,
     };
 

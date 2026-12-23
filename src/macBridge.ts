@@ -304,8 +304,10 @@ export function bridgeInfoFromFile(): BridgeInfo | null {
   }
 }
 
-/** Can we open the bridge's Unix socket at all? (Openable but unanswered is a
- *  distinct failure from a missing socket — doctor reports them separately.) */
+/** Can we open the bridge's endpoint at all? It is a Unix socket on macOS and a
+ *  named pipe (`\\.\pipe\...`) on Windows; `net.createConnection({ path })`
+ *  handles both. (Openable but unanswered is a distinct failure from a missing
+ *  socket — doctor reports them separately.) */
 export function probeSocketOpenable(socketPath: string): Promise<boolean> {
   return new Promise((resolvePromise) => {
     const socket = createConnection({ path: socketPath });
@@ -388,7 +390,7 @@ export function inspectBridge(): BridgeDiagnostics {
   if (!applicable) {
     return {
       ...base,
-      detail: "not macOS — the agent bridge is only used for --source mac-screen on macOS",
+      detail: "not macOS or Windows: the agent bridge is only used with the Clipy desktop app on macOS and Windows",
     };
   }
   let raw: string;

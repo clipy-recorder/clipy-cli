@@ -363,6 +363,32 @@ function abortError(signal: AbortSignal): Error {
   return reason instanceof Error ? reason : new Error("Processing cancelled");
 }
 
+/**
+ * A frame cut at the instant of a click shows the screen before the click did
+ * anything: the old total, the form before its message. The picture is cut a
+ * little later, so it shows the result. It never runs into the next click,
+ * which changes the screen again, or past the end. frame_at_ms stays the click
+ * itself (that is where the pointer was); the document gives both times.
+ */
+const CLICK_SETTLE_MS = 700;
+const CLICK_SOURCES: ReadonlySet<string> = new Set(["click", "fused"]);
+
+export function frameCutMs(
+  moment: Pick<PlannedFrameMoment, "frame_at_ms" | "source">,
+  all: ReadonlyArray<Pick<PlannedFrameMoment, "frame_at_ms" | "source">>,
+  durationMs: number,
+): number {
+  const at = Math.min(moment.frame_at_ms, durationMs - 1);
+  if (!moment.source || !CLICK_SOURCES.has(moment.source)) return at;
+  let ceiling = durationMs - 1;
+  for (const other of all) {
+    if (other.source && CLICK_SOURCES.has(other.source) && other.frame_at_ms > moment.frame_at_ms) {
+      ceiling = Math.min(ceiling, other.frame_at_ms - 100);
+    }
+  }
+  return Math.max(at, Math.min(at + CLICK_SETTLE_MS, ceiling));
+}
+
 export async function processRecording(options: ProcessOptions): Promise<ProcessResult> {
   const dir = resolve(options.dir);
   const ffmpeg = options.ffmpegPath ?? process.env.CLIPY_FFMPEG ?? "ffmpeg";
@@ -581,7 +607,7 @@ export async function processRecording(options: ProcessOptions): Promise<Process
     for (const m of moments) {
       checkAbort();
       const file = frameFileName(m.timestamp_ms);
-      const result = await extractFrame(ffmpeg, video, Math.min(m.frame_at_ms, durationMs - 1), join(dir, file), signal);
+      const result = await extractFrame(ffmpeg, video, frameCutMs(m, moments, durationMs), join(dir, file), signal);
       if (!result.ok) {
         firstError ??= result.error;
         frameGaps.push(`No screenshot for the moment at ${m.timestamp_ms} ms (frame ${m.frame_at_ms} ms): ${result.error}. Inspect recording.mp4 there.`);

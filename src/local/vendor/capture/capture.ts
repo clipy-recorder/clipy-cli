@@ -266,21 +266,33 @@ export async function resolveLinuxAudio(
   return { audio, systemAudio, warnings };
 }
 
-interface Resolved {
+export interface Resolved {
   plans: { plan: CapturePlan; label: string }[];
   geometry: Rect | null;
   warnings: string[];
   windowCapture: boolean;
 }
 
-async function resolveLinux(options: CaptureOptions, base: Omit<CapturePlan, "video" | "audio">, devices: string, sampler: PointerSampler, env: NodeJS.ProcessEnv): Promise<Resolved> {
+/** Whether ffmpeg stopped because it could not open one of the plan's audio inputs. */
+export function looksLikeAudioInputError(stderr: string, plan: Pick<CapturePlan, "audio" | "systemAudio">): boolean {
+  // FFmpeg 7 prints "Error opening input file <device>."; older versions print "<device>: <reason>".
+  return [plan.audio, plan.systemAudio].some(
+    (input) => input && stderr.split("\n").some((line) => line.startsWith(`Error opening input file ${input.device}.`) || line.startsWith(`${input.device}: `)),
+  );
+}
+
+const LINUX_AUDIO_HINT =
+  "The audio input could not be opened. Record without --mic, or start PulseAudio or PipeWire (`pactl info` shows whether it is running) and try again.";
+
+/** The three resolvers take the command runner so their platform logic can be tested on any OS. */
+export async function resolveLinux(options: CaptureOptions, base: Omit<CapturePlan, "video" | "audio">, devices: string, sampler: PointerSampler, env: NodeJS.ProcessEnv, run: Runner = realRunner): Promise<Resolved> {
   const warnings: string[] = [];
   const xDisplay = options.xDisplay ?? env.DISPLAY;
   if (!xDisplay) {
     throw new Error(
       isWaylandSession(env)
         ? "this is a Wayland session without XWayland (DISPLAY is unset): ffmpeg cannot record it. Log in to an X11 session, enable XWayland, or record a virtual display."
-        : "no X display to record: DISPLAY is unset. Pass xDisplay or start a virtual display.",
+        : "no X display to record: DISPLAY is unset. Name one with --x-display :N, or record a private virtual display with --virtual-display.",
     );
   }
   if (isWaylandSession(env) && !options.xDisplay) warnings.push("Wayland session: native Wayland windows record as black; only XWayland apps appear.");
@@ -289,12 +301,12 @@ async function resolveLinux(options: CaptureOptions, base: Omit<CapturePlan, "vi
   let geometry: Rect | null = null;
   if (source.kind === "window") {
     video = { backend: "x11grab", xDisplay, windowId: source.id };
-    const info = await realRunner("xwininfo", ["-id", `0x${source.id.toString(16)}`], xEnv(env, xDisplay));
+    const info = await run("xwininfo", ["-id", `0x${source.id.toString(16)}`], xEnv(env, xDisplay));
     const g = info.status === 0 ? parseWindowGeometry(info.stdout) : null;
     if (g) geometry = { x: g.x, y: g.y, width: g.width, height: g.height };
     else warnings.push("window geometry is unknown (install x11-utils for xwininfo), so pointer positions cannot be placed on the video");
   } else {
-    const screens = await linuxScreens(xDisplay, realRunner, env);
+    const screens = await linuxScreens(xDisplay, run, env);
     if (source.index >= Math.max(1, screens.length)) {
       throw new Error(`display:${source.index} does not exist on ${xDisplay} (${screens.length || 1} display${screens.length === 1 ? "" : "s"})`);
     }
@@ -309,16 +321,16 @@ async function resolveLinux(options: CaptureOptions, base: Omit<CapturePlan, "vi
       if (s) geometry = { x: 0, y: 0, width: s.width, height: s.height };
     }
   }
-  const { audio, systemAudio, warnings: audioWarnings } = await resolveLinuxAudio(options, devices, realRunner, env);
+  const { audio, systemAudio, warnings: audioWarnings } = await resolveLinuxAudio(options, devices, run, env);
   warnings.push(...audioWarnings);
   return { plans: [{ plan: { ...base, video, audio, systemAudio }, label: "x11grab" }], geometry, warnings, windowCapture: source.kind === "window" };
 }
 
-async function resolveMac(options: CaptureOptions, base: Omit<CapturePlan, "video" | "audio">, sampler: PointerSampler, env: NodeJS.ProcessEnv): Promise<Resolved> {
+export async function resolveMac(options: CaptureOptions, base: Omit<CapturePlan, "video" | "audio">, sampler: PointerSampler, env: NodeJS.ProcessEnv, run: Runner = realRunner): Promise<Resolved> {
   const warnings: string[] = [];
   const source = parseSourceId(options.source);
   if (source.kind === "window") throw new Error("macOS capture records whole displays only; pick a display:N source");
-  const devices = await listAvfoundation(realRunner, env);
+  const devices = await listAvfoundation(run, env);
   const screens = devices ? avfoundationScreens(devices) : [];
   let device: string;
   if (screens.length > 0) {
@@ -371,13 +383,13 @@ export function windowsPlans(
   ];
 }
 
-async function resolveWindows(options: CaptureOptions, base: Omit<CapturePlan, "video" | "audio">, devices: string, sampler: PointerSampler, env: NodeJS.ProcessEnv): Promise<Resolved> {
+export async function resolveWindows(options: CaptureOptions, base: Omit<CapturePlan, "video" | "audio">, devices: string, sampler: PointerSampler, env: NodeJS.ProcessEnv, run: Runner = realRunner): Promise<Resolved> {
   const warnings: string[] = [];
   const source = parseSourceId(options.source);
   if (source.kind === "window") throw new Error("Windows capture records whole displays only; pick a display:N source");
   await sampler.ready;
   let screens: ScreenInfo[] = primaryFirst(sampler.screens());
-  if (screens.length === 0) screens = await windowsScreens(realRunner, env);
+  if (screens.length === 0) screens = await windowsScreens(run, env);
   if (screens.length > 0 && !screens[source.index]) {
     throw new Error(`display:${source.index} does not exist (${screens.length} display${screens.length === 1 ? "" : "s"})`);
   }
@@ -387,7 +399,7 @@ async function resolveWindows(options: CaptureOptions, base: Omit<CapturePlan, "
     if (!hasDevice(devices, "dshow")) {
       warnings.push("this ffmpeg has no dshow input; recording without the microphone");
     } else {
-      const names = await listDshowAudio(realRunner, env);
+      const names = await listDshowAudio(run, env);
       if (typeof options.microphone === "string") {
         const want = options.microphone.toLowerCase();
         const match = names.find((n) => n.toLowerCase() === want) ?? names.find((n) => n.toLowerCase().includes(want));
@@ -522,7 +534,13 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
     await sampler.stop();
     removeFailedOutput(outPath, existingOutput);
     const detail = tail(lastError?.stderr ?? "");
-    const hint = platform === "darwin" && looksLikeMacPermissionError(lastError?.stderr ?? "") ? `\n${SCREEN_RECORDING_HINT}` : "";
+    const stderr = lastError?.stderr ?? "";
+    const hint =
+      platform === "darwin" && looksLikeMacPermissionError(stderr)
+        ? `\n${SCREEN_RECORDING_HINT}`
+        : platform === "linux" && resolved.plans.some(({ plan }) => looksLikeAudioInputError(stderr, plan))
+          ? `\n${LINUX_AUDIO_HINT}`
+          : "";
     throw new Error(`${lastError?.message ?? "ffmpeg did not start"}${detail ? `:\n${detail}` : ""}${hint}`);
   }
 
@@ -604,6 +622,12 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
       renameSync(outPath, moved);
       segments[0].path = moved;
     }
+    // Measure the real video length now, so resume() can count it against maxSeconds.
+    const last = segments[segments.length - 1];
+    if (last) {
+      const info = await probe(last.path, realRunner, env);
+      if (info?.durationMs != null) last.videoMs = info.durationMs;
+    }
     paused = true;
   };
 
@@ -611,7 +635,7 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
     if (!paused) return;
     let maxSeconds = options.maxSeconds;
     if (maxSeconds !== undefined) {
-      const recordedSec = segments.reduce((n, s) => n + Math.max(0, s.endedAt - s.startedAt), 0) / 1000;
+      const recordedSec = segments.reduce((n, s) => n + Math.max(0, s.videoMs ?? s.endedAt - s.startedAt), 0) / 1000;
       maxSeconds = Math.max(0.1, maxSeconds - recordedSec);
     }
     const path = join(segmentDir(), `seg-${segments.length}.mp4`);
@@ -654,7 +678,7 @@ export async function startCapture(options: CaptureOptions, internal: StartOptio
       if ((statOrNull(outPath)?.size ?? 0) === 0) throw noVideo();
       recoveryDir = null;
 
-      const recordedMs = kept.reduce((n, s) => n + Math.max(0, s.endedAt - s.startedAt), 0);
+      const recordedMs = kept.reduce((n, s) => n + Math.max(0, s.videoMs ?? s.endedAt - s.startedAt), 0);
       // Only the segment that was recording at stop() can have ended early or
       // crashed; a segment ended by pause() stopped on purpose.
       const recording = wasRecording ? segments[segments.length - 1] : undefined;

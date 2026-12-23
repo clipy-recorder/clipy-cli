@@ -9,6 +9,15 @@ export const MCP_SERVER_NAME = "clipy";
 export const MCP_COMMAND = "npx";
 export const MCP_ARGS = ["-y", "@clipy/mcp@latest"] as const;
 
+/** An MCP server as an agent's config names and starts it. */
+export interface McpServerEntry {
+  name: string;
+  command: string;
+  args: readonly string[];
+}
+
+export const CLIPY_MCP: McpServerEntry = { name: MCP_SERVER_NAME, command: MCP_COMMAND, args: MCP_ARGS };
+
 export interface CommandResult {
   code: number;
   stdout: string;

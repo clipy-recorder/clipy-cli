@@ -18,6 +18,13 @@ import type { Socket } from "node:net";
 
 type Json = Record<string, unknown>;
 
+/** A protocol event; `sessionId` is absent for browser-level ones. */
+export interface CdpEvent {
+  method: string;
+  params: Json;
+  sessionId?: string;
+}
+
 interface Transport {
   send(text: string): void;
   close(): void;
@@ -159,6 +166,8 @@ export class CdpConnection {
   private nextId = 1;
   private pending = new Map<number, { resolve: (v: Json) => void; reject: (e: Error) => void }>();
   private closedReason: string | null = null;
+  private listeners = new Set<(event: CdpEvent) => void>();
+  private closeListeners = new Set<(reason: string) => void>();
 
   private constructor(private transport: Transport | null) {}
 
@@ -188,13 +197,18 @@ export class CdpConnection {
   }
 
   private dispatch(text: string): void {
-    let msg: { id?: number; result?: Json; error?: { message?: string } };
+    let msg: { id?: number; result?: Json; error?: { message?: string }; method?: string; params?: Json; sessionId?: string };
     try {
       msg = JSON.parse(text);
     } catch {
       return;
     }
-    if (typeof msg.id !== "number") return;
+    if (typeof msg.id !== "number") {
+      if (typeof msg.method !== "string") return;
+      const event: CdpEvent = { method: msg.method, params: msg.params ?? {}, sessionId: msg.sessionId };
+      for (const listener of this.listeners) listener(event);
+      return;
+    }
     const waiter = this.pending.get(msg.id);
     if (!waiter) return;
     this.pending.delete(msg.id);
@@ -203,9 +217,22 @@ export class CdpConnection {
   }
 
   private failAll(reason: string): void {
+    const first = this.closedReason === null;
     this.closedReason = reason;
+    if (first) for (const listener of this.closeListeners) listener(reason);
     for (const waiter of this.pending.values()) waiter.reject(new Error(`Chrome for Clipy connection lost (${reason})`));
     this.pending.clear();
+  }
+
+  /** Events from the browser and every attached session. Returns the unsubscribe. */
+  onEvent(listener: (event: CdpEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  /** Called once, when the connection ends for any reason. */
+  onClose(listener: (reason: string) => void): void {
+    this.closeListeners.add(listener);
   }
 
   send<T extends Json = Json>(method: string, params: Json = {}, sessionId?: string, timeoutMs = 30_000): Promise<T> {

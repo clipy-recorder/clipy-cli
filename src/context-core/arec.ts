@@ -232,11 +232,16 @@ export function renderArecMarkdown(
   if (completeness && completeness.status === 'incomplete') {
     lines.push('## Incomplete');
     lines.push('');
+    // An import that picked its own frames has no classifier and no server
+    // verdict, so it must not name either.
+    const classified = Boolean(manifest.serverClassification);
     lines.push(
       `**This bundle is missing visual evidence.** ${
         completeness.missingFrames
           ? `${completeness.missingFrames} frame${completeness.missingFrames === 1 ? '' : 's'} the classifier asked for ${completeness.missingFrames === 1 ? 'was' : 'were'} not captured`
-          : 'Frames the classifier asked for were not captured'
+          : classified
+            ? 'Frames the classifier asked for were not captured'
+            : 'The frames of this video were not captured'
       }${completeness.reasonCode ? ` (\`${mdCode(completeness.reasonCode)}\`)` : ''}.`
     );
     lines.push('');
@@ -244,7 +249,9 @@ export function renderArecMarkdown(
       lines.push(`- Why: ${mdInline(completeness.reason)}`);
     }
     lines.push(
-      '- Still complete and usable: the transcript, the metadata, and the server classification below. Read them normally.'
+      classified
+        ? '- Still complete and usable: the transcript, the metadata, and the server classification below. Read them normally.'
+        : '- Still complete and usable: the transcript and the metadata. Read them normally.'
     );
     if (completeness.rerunCommand) {
       lines.push(
@@ -342,6 +349,11 @@ export function renderArecMarkdown(
   lines.push(
     '- `recording.arec` (this file) is the canonical document; `recording.md` is a byte-identical compatibility copy; `manifest.json` carries provenance and hashes; `transcript.json` has the raw timestamped segments.'
   );
+  if (manifest.localVideo) {
+    lines.push(
+      `- \`${manifest.localVideo.file}\` is a copy of the video saved on this machine. The person can watch it, and when a moment between the frames matters you can cut a frame from it with ffmpeg at the timestamp you need.`
+    );
+  }
   if (frameFiles.length > 0) {
     lines.push(
       `- \`frames/\` holds ${frameFiles.length} viewable image${frameFiles.length === 1 ? '' : 's'} sampled from the video. Open them when the transcript alone does not answer the question.`

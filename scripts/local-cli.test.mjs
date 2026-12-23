@@ -370,6 +370,22 @@ for (const profile of PROFILES) describe(`local runs never touch the network (${
     assert.ok(!text.stdout.includes("—"), "no em dash in doctor --local");
     assertNoNetwork();
   });
+
+  it("doctor --local fails without ffmpeg and says how to install it", async () => {
+    const env = { PATH: tempDir("clipy-empty-path-"), CLIPY_FFMPEG: "" };
+    const r = await run(["doctor", "--local", "--json"], { env });
+    assert.equal(r.code, 1, r.stderr);
+    const report = JSON.parse(r.stdout);
+    assert.equal(report.ok, false);
+    const capture = report.checks.find((chk) => chk.name === "local capture");
+    assert.equal(capture.status, "fail");
+    assert.match(capture.detail, /ffmpeg was not found/);
+    assert.match(capture.hint, /install|Install/);
+    const text = await run(["doctor", "--local"], { env });
+    assert.equal(text.code, 1);
+    assert.doesNotMatch(text.stdout, /no failures/);
+    assertNoNetwork();
+  });
 });
 
 // ---- Review fixes, through the real binary --------------------------------

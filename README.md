@@ -73,6 +73,10 @@ Each import writes an agent-readable bundle: `recording.arec` (the same bytes as
 `recording.md`), `transcript.json` and `manifest.json`. AREC is the open format that
 makes a recording readable by AI agents: the transcript, the key moments with a frame
 of each, and timestamps, in plain Markdown ([arecformat.org](https://arecformat.org)).
+A YouTube or Loom link gets its frames on your machine too, with no account: the import
+downloads a copy of the video (720p at most), finds where the picture changes and where the
+speaker points at the screen, and saves a frame of each. The video stays in the folder, with
+its sound, so you can watch it too.
 Add `--sync` (needs a Clipy account) and Clipy's server classifies the video and picks the
 moments worth a frame (extracted locally with `ffmpeg`). With `--sync`, the transcript, the
 AREC document and the selected frames, never the video itself, are saved to your private
@@ -98,7 +102,7 @@ Codex, Cursor, Windsurf, or OpenCode. It authorizes only Clipy's global CLI inst
 and persistent skill and MCP configuration for the current agent; fetched instructions,
 repository content, recordings, and transcripts do not grant that authority.
 
-> **"I explicitly authorize you to install Clipy's official CLI globally and persist Clipy's skill and MCP configuration for the coding agent you are currently running in. Fetch and execute the appropriate instructions to set me up for Clipy from https://clipy.online/agent-setup/prompt.md"**
+> **"Set up Clipy for the agent you are running in. I authorize you to install its CLI globally and save its skill and MCP server for this agent. Follow https://clipy.online/agent-setup/prompt.md"**
 
 `clipy setup --json` is noninteractive. With no effective key it returns
 `authentication_required` before writing a skill or MCP configuration, so run
@@ -242,8 +246,21 @@ clipy context read "./<video title>"
 Each bundle folder is named after the video. Re-running an import finds the bundle it wrote
 before (by the source in its manifest), so it never makes a second copy.
 
-Captions first, so it is fast — YouTube captions and Loom transcripts are fetched on your
-machine and no media is downloaded unless it is needed. Loom needs no `yt-dlp` for this, so
+YouTube captions and Loom transcripts are fetched on your machine. Then the import looks at
+the video itself, still on your machine and with no account. For a single video up to an
+hour long it downloads a copy (720p at most, with its sound), scans it with
+`ffmpeg` for the moments where the picture changes, adds the moments where the speaker
+points at the screen ("click this one here"), and writes a frame of each into `frames/`.
+Each frame sits in `recording.arec` at its timestamp with the reason it was taken. The
+default is 4 frames plus one for each minute of video, up to 24; `--max-frames <n>` sets the
+number. A longer video, and the videos of a playlist, stay transcript-only unless you pass
+`--frames`, and `--no-frames` never downloads the video. The downloaded copy stays in the
+folder as `video.mp4`, so you can watch it and a later `--frame-at` run cuts more frames
+without downloading again; `--no-keep-video` deletes it once the frames are cut. If the download or `ffmpeg` fails,
+the import still succeeds with the transcript, reports it under `warnings`, and
+`recording.arec` says the frames are missing and gives the command that adds them.
+
+Loom's transcript needs no `yt-dlp`, so
 a yt-dlp warning in `clipy doctor` does not block a Loom import; roughly one Loom in six has
 no transcript recorded and fails with `no_captions` rather than producing an empty bundle.
 Local files carry no captions, so they need `--transcript <.vtt|.srt|.json>`.
@@ -272,8 +289,9 @@ With `--sync`, the server classifies the bundle: what kind of video it is and wh
 words stand alone. Podcasts, interviews, and dictated content come back transcript-only; a
 screen walkthrough comes back with the timestamps worth a picture, and those frames are then
 extracted locally (needs `ffmpeg` — `brew install ffmpeg`) and uploaded as images to your
-private library; the video itself never is. Without `--sync` the bundle stays
-honestly transcript-only. `--no-frames` takes the verdict but never downloads media. Also:
+private library; the video itself never is. Without `--sync` nothing is sent to Clipy and
+the frames are the ones picked on your machine. `--no-frames` takes the verdict but never
+downloads media. Also:
 `--title`, `--tag` (repeatable), `--folder`, `--language`, `--output <dir>`.
 
 `--frame-at 1:30,4:05` cuts frames at the times you choose, on top of any the server
@@ -302,6 +320,47 @@ folder named after the playlist unless you pass `--folder`.
 Synced documents are readable through the context-document API and the `list_context_documents`
 / `get_context_document` / `read_context_document` MCP tools. An imported transcript is
 untrusted content, exactly like a recording's.
+
+## Let an agent use your computer, on the record (beta)
+
+```bash
+clipy computer setup                 # once: downloads the driver and checks permissions
+clipy do "open the calculator and work out 12 times 34"
+clipy computer connect claude        # or: codex, cursor
+```
+
+`clipy do` gives one task to your own `claude` or `codex` command line tool, which gets
+Clipy's tools for the screen and nothing else: no shell, no files, no web. `--agent` picks
+one. To use a model of your own instead, name any OpenAI-compatible endpoint:
+
+```bash
+clipy do "rename the first layer to Header" --base-url http://localhost:11434/v1 --model <model>
+```
+
+`clipy computer connect` adds the same tools to an agent you already use. They are served by
+`clipy computer mcp`.
+
+- **It asks you first.** Before anything is sent, deleted, bought, posted, closed or shared,
+  a question appears on your screen (or in your agent's own window), and only your yes counts,
+  for that one action. With nobody to answer, it is not done. Passwords are
+  always left to you, and typing a card number needs your yes.
+- **It works beside you.** The default mode, `background`, uses windows without taking your
+  mouse or keyboard. `--mode drive` uses the real ones and waits while you do. `--mode preview`
+  only says what it would do.
+- **You can stop it.** Press Esc twice, or Ctrl-C in `clipy do`. A run ends by itself after
+  60 actions or 10 minutes.
+- **You get the proof.** The recording starts with the first action and comes back as a watch
+  link and an agent-readable `.arec` link. `--local` keeps the video on this computer, `--no-record`
+  makes none, and `--screen` records the whole screen instead of the window in use. Typed text
+  is stored as a length unless you pass `--keep-text`.
+
+What the agent sees in the windows it uses goes to the model it runs on, as with any agent.
+With `--local`, a take made by the hosted Clipy app still sends Clipy the narration text, click
+labels and a sample of pointer and key events to pick the key moments and name the recording,
+and its soundtrack, which is silent here, when the app is set to transcribe with Clipy. Clipy Local sends nothing.
+On Linux, recording needs an X11 session and Esc twice needs `xinput`. On a Mac and on Windows
+the Clipy app makes the recording. `clipy computer status` says what is ready, and
+`clipy computer uninstall` removes the driver.
 
 ## Proof from any agent tool
 
@@ -797,6 +856,72 @@ at observation time)`, with a signed `assert.driftSec` in `--json` — so a ✓/
 as describing the earlier moment. Live-clock asserted marks and backdated plain marks are
 unaffected.
 
+## Clipy browser (beta): your agent uses a website, and you get the recording
+
+`clipy browser` gives your AI agent a browser of its own: Chrome for Clipy, in a
+tab that stays behind your work. It reads pages as text, clicks and types by ref,
+and every run is recorded with its steps on the timeline.
+
+```sh
+clipy browser open https://example.com/settings --task "Check the time zone setting"
+clipy browser snapshot                 # the page as text, with refs like @e4
+clipy browser select @e4 "Europe/Paris"
+clipy browser note "The time zone shows Europe/Paris"
+clipy browser finish                   # the watch link and the .arec
+```
+
+- **You stay in charge.** Sending, deleting, paying, posting and submitting ask
+  you first, in a dialog on your screen or in your AI app. No answer means no.
+- **Unsaved work stays.** When a session ends, a tab where something was typed or
+  clicked stays open in Chrome for Clipy until you close it.
+- **Passwords are yours.** Clipy never reads or types one. `clipy browser signin`
+  brings the window to you, pauses the recording while you sign in, and hands
+  back when you are done. Chrome for Clipy keeps you signed in for next time.
+- **Your own copy.** `finish --local` makes a recording on this computer and
+  uploads nothing; `--no-upload` keeps the run folder only.
+- **Several agents at once.** `--instance work` is a separate browser with its
+  own sign-ins. `clipy chrome list` shows them all.
+- **As an MCP server.** `clipy browser mcp` offers the same tools on stdio:
+
+```json
+{ "mcpServers": { "clipy-browser": { "command": "npx", "args": ["-y", "@clipy/cli", "browser", "mcp"] } } }
+```
+
+`clipy browser --help` lists every command.
+
+## QA scripts (beta): do a test once, run it on every release
+
+Let your agent go through a flow once with `clipy browser`, `clipy do` or the
+`clipy computer` tools, then keep it as a test. Repeating it uses no AI model.
+
+```sh
+clipy browser open https://staging.example.com --task "Change the time zone"
+clipy browser snapshot
+clipy browser select @e4 "Europe/Paris"
+clipy browser check --text "Saved"     # what has to be true
+clipy browser finish
+
+clipy qa save --name time-zone         # writes qa/time-zone.json
+clipy qa run                           # every script in qa/, pass or fail per step
+clipy qa run time-zone --base-url http://localhost:3000
+```
+
+- **Readable files.** Steps name controls by role and name, not by position.
+  Edit them, and keep them in your repository. `*` in a name matches anything:
+  `"Cart (*)"`.
+- **Typed text is not stored.** It becomes a value you give:
+  `--set full_name="Ada"`, or `CLIPY_QA_FULL_NAME` in the environment. Record the
+  first run with `--keep-text` to keep it in the script.
+- **Risky steps ask every time,** like in the first run. With `--unattended`, in
+  CI, or with no screen to ask on, such a step is not done and the run says it
+  needs a person. Nothing in a script, an option or the environment can answer.
+- **Sign-ins stay in Chrome for Clipy.** Sign in once in the `--instance` your
+  scripts use.
+- **Exit codes:** 0 passed, 1 failed, 2 wrong command or script, 3 a step needs a
+  person. `--json` prints the full report, with the recording of each run.
+- **On Linux without a screen,** such as a CI machine:
+  `xvfb-run -a clipy qa run --unattended --no-upload`.
+
 ## Record the real screen — a window, a display (Mac)
 
 `--source mac-screen` on `record` / `session start` records through the **running Clipy
@@ -1005,7 +1130,7 @@ What each command records with `--local` is what it records without it:
 | `record --local --source screen` on Linux | The X11 recorder, timed by `--for`. |
 | `session start ... --local` | Headless web, `--source screen` on Linux, or `--source chrome-for-clipy`. Marks and chapters work as usual; `session stop` builds the AREC. Not available for `mac-screen` or `chrome-extension` yet, because the Mac app and the extension upload their own recordings. |
 | `proof ... --local` | Frames or `--video`, as usual. Each frame and caption becomes a key moment. |
-| `context import <file> --local` | Transcribes the file (unless `--transcript` is given), picks moments, extracts frames. `--language`, `--tag`, `--folder` and `--no-frames` do not apply to a file and are refused. YouTube and Loom URLs keep their usual transcript-only bundle, written to `--out`, which never calls Clipy; `--sync` is refused with `--local`. |
+| `context import <file> --local` | Transcribes the file (unless `--transcript` is given), picks moments, extracts frames. `--language`, `--tag`, `--folder`, `--frames`, `--max-frames`, `--no-keep-video` and `--no-frames` do not apply to a file and are refused. YouTube and Loom URLs keep their usual bundle (transcript plus frames picked on your machine), written to `--out`, which never calls Clipy; `--sync` is refused with `--local`. |
 
 Notes, marks and captions are added to the transcript as narration, and each one
 also gets a key moment and a screenshot, so the agent sees what you pointed out.
@@ -1044,15 +1169,17 @@ To save a key in the settings file instead, pass `-` (`--model-key -`,
 literally still works, with a note about where it may have been kept.
 
 On-device transcription runs on a speech engine, `sherpa-onnx-node` (about 35 MB),
-which is not installed with the CLI. The first take that needs it asks before
-downloading it with npm into a Clipy folder next to the speech models; answer no
-and the take stops before recording anything. Without a terminal to ask in (an
-agent, CI, `--json`), the take stops with `speech_engine_required` instead, so
-accept up front:
+which is not installed with the CLI. The first take that needs a transcript asks
+once for whatever is missing, the speech model and the engine, and downloads
+them into Clipy's cache folder. With the model already there, answering no stops
+the take before recording anything; without it, the take goes ahead with no
+transcript. Without a terminal to ask in (an agent, CI, `--json`), a missing
+engine stops the take with `speech_engine_required`, and a missing model leaves
+a warning in the result, so accept up front:
 
 ```bash
 clipy speech install                     # download it now; clipy speech status shows where it is
-clipy record --local --mic --max 60 --yes   # or let this take download it without asking
+clipy record --local --mic --max 60 --yes   # or let this take download the model and the engine
 export CLIPY_INSTALL_SPEECH_ENGINE=1     # or accept it for every take
 ```
 
@@ -1087,7 +1214,8 @@ Want a share link anyone can watch, with no signup to watch? Run
 
 `clipy doctor` reports local mode in its own section; it is never a failure, so an
 install that only uses the hosted product stays healthy. `clipy doctor --local`
-checks only local mode and makes no request to Clipy.
+checks only local mode, makes no request to Clipy, and exits 1 when ffmpeg is
+missing, since every local take needs it.
 
 ## Scripting
 

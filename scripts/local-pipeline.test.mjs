@@ -24,7 +24,7 @@ import {
   validatorAvailable,
 } from "./local-test-helpers.mjs";
 
-const { momentInteractions, processRecording, narrationSegments, narrationMoments, dataBoundary, boundedSegments } = await import(resolve("dist/local/pipeline.js"));
+const { momentInteractions, processRecording, narrationSegments, narrationMoments, dataBoundary, boundedSegments, frameCutMs } = await import(resolve("dist/local/pipeline.js"));
 const { renderLocalArec } = await import(resolve("dist/local/arec.js"));
 
 let videos;
@@ -102,6 +102,13 @@ describe("processRecording end to end", () => {
     const frames = readJson(dir, "frames.json");
     assert.equal(frames.length, moments.length);
     assert.equal(result.frames, frames.length);
+    // A click's picture is cut after the click, so it shows what the click did.
+    const clickFrames = frames.filter((f) => f.source === "click");
+    assert.ok(clickFrames.length > 0);
+    for (const f of clickFrames) {
+      assert.ok(f.frameTimeMs > f.frameAtMs, `click at ${f.frameAtMs} ms was cut at ${f.frameTimeMs} ms`);
+      assert.ok(f.frameTimeMs <= f.frameAtMs + 700);
+    }
     for (const frame of frames) {
       assert.match(frame.frame, /^frames\/\d{12}\.jpg$/);
       assert.equal(decodedSize(join(dir, frame.frame)).width, 640);
@@ -164,7 +171,7 @@ describe("moment selection", () => {
   it("adds the model's spoken references when a provider answers", async () => {
     const provider = await fakeProvider(() => ({
       status: 200,
-      json: { choices: [{ message: { content: JSON.stringify({ moments: [{ timestamp_ms: 2_400, reason: "Points at the button that breaks" }] }) } }] },
+      json: { choices: [{ message: { content: JSON.stringify({ moments: [{ line: 2, quote: "I click this button", caption: "Button that breaks when clicked" }] }) } }] },
     }));
     servers.push(provider.close);
     const dir = takeDir();
@@ -180,7 +187,7 @@ describe("moment selection", () => {
     assert.equal(moments.length, 1);
     assert.equal(moments[0].t_ms, 2_400);
     assert.equal(moments[0].source, "deixis");
-    assert.equal(moments[0].caption, "Points at the button that breaks");
+    assert.equal(moments[0].caption, "Button that breaks when clicked");
     assert.ok(arec.includes("plus test/model at 127.0.0.1"));
     assert.ok(arec.includes("read by a model running on this machine"));
   });
@@ -255,6 +262,23 @@ describe("moment selection", () => {
     assert.equal(km.frame_at_ms, 22_633);
     assert.equal(km.frame_url, "frames/000000020223.jpg");
     if (validatorAvailable) assert.deepEqual((await validateStrict(arec)).errors, []);
+  });
+});
+
+describe("frameCutMs", () => {
+  const click = (t) => ({ frame_at_ms: t, source: "click" });
+  it("cuts a click's frame after the click, and nothing else later", () => {
+    assert.equal(frameCutMs(click(2_500), [click(2_500)], 10_000), 3_200);
+    assert.equal(frameCutMs({ frame_at_ms: 2_500, source: "fused" }, [], 10_000), 3_200);
+    for (const source of ["flare", "draw", "hover", "narration", "spoken", undefined]) {
+      assert.equal(frameCutMs({ frame_at_ms: 2_500, source }, [click(2_600)], 10_000), 2_500, String(source));
+    }
+  });
+  it("stops before the next click and before the end", () => {
+    assert.equal(frameCutMs(click(2_500), [click(2_500), click(2_900)], 10_000), 2_800);
+    assert.equal(frameCutMs(click(2_500), [click(2_500), click(2_550)], 10_000), 2_500, "never earlier than the click");
+    assert.equal(frameCutMs(click(9_800), [click(9_800)], 10_000), 9_999);
+    assert.equal(frameCutMs(click(12_000), [click(12_000)], 10_000), 9_999);
   });
 });
 

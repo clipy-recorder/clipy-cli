@@ -158,6 +158,12 @@ export interface ArecManifest {
   serverClassification?: ServerClassification;
   frames?: ManifestFrame[];
   completeness?: ArecCompleteness;
+  /**
+   * A copy of the video saved beside this document by a local import. Only
+   * ever set for a bundle that stays on the machine: a synced document never
+   * names a file the reader of the hosted copy cannot open.
+   */
+  localVideo?: { file: string };
   createdAt: string;
 }
 

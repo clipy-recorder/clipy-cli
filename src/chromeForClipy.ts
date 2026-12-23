@@ -25,7 +25,7 @@
  * The user signs in once; the profile persists across launches. This is the
  * agent-owned end of the capture-provider spectrum: everything here is
  * gesture-free because Clipy launched the browser, which is precisely the line
- * Chrome's security model draws (see docs/plans/2026-09-01-001).
+ * Chrome's security model draws.
  *
  * State lives at ~/.config/clipy/chrome-for-clipy/: `profile/` (user data dir)
  * and `state.json` ({pid, port, startedAt}). `installApp()` writes a macOS
@@ -36,7 +36,8 @@
  */
 
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { listenerPid, processArgs, processExists, terminateProcess, type ArgMatcher, type Probe } from "./processProbe.js";
@@ -66,15 +67,49 @@ export interface ChromeForClipyState {
   binary: string;
 }
 
-export function chromeForClipyDir(home: string): string {
-  return join(home, ".config", "clipy", "chrome-for-clipy");
+/** Where an instance lives. A plain home folder is the default instance, whose
+ *  files sit directly under chrome-for-clipy/ as they always have; a named one
+ *  gets its own profile, port, state and locks under chrome-for-clipy/<name>/. */
+export type ChromeHome = string | { home: string; instance: string };
+
+export const DEFAULT_INSTANCE = "default";
+
+/** Names that would collide with a file of the default instance or a command word. */
+const RESERVED_INSTANCES = new Set(["profile", "con", "nul", "aux", "prn"]);
+
+export function instanceError(name: string): string | null {
+  if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(name) || RESERVED_INSTANCES.has(name)) {
+    return `invalid instance name ${JSON.stringify(name)}: use 1 to 32 lowercase letters, digits, "-" or "_"`;
+  }
+  return null;
 }
 
-function profileDir(home: string): string {
+/** The location of `instance`, or the plain home folder for the default one. */
+export function chromeHome(home: string, instance?: string): ChromeHome {
+  if (instance === undefined || instance === DEFAULT_INSTANCE) return home;
+  const problem = instanceError(instance);
+  if (problem) throw new Error(problem);
+  return { home, instance };
+}
+
+export function instanceName(where: ChromeHome): string {
+  return typeof where === "string" ? DEFAULT_INSTANCE : where.instance;
+}
+
+function baseHome(where: ChromeHome): string {
+  return typeof where === "string" ? where : where.home;
+}
+
+export function chromeForClipyDir(where: ChromeHome): string {
+  const base = join(baseHome(where), ".config", "clipy", "chrome-for-clipy");
+  return typeof where === "string" ? base : join(base, where.instance);
+}
+
+function profileDir(home: ChromeHome): string {
   return join(chromeForClipyDir(home), "profile");
 }
 
-function stateFile(home: string): string {
+function stateFile(home: ChromeHome): string {
   return join(chromeForClipyDir(home), "state.json");
 }
 
@@ -128,12 +163,12 @@ function readAppPath(key: string, env: NodeJS.ProcessEnv): string | null {
 }
 
 /** What makes a process OUR instance: the dedicated profile on our port. */
-function identityArgs(home: string, port: number): string[] {
+function identityArgs(home: ChromeHome, port: number): string[] {
   return [`--user-data-dir=${profileDir(home)}`, `--remote-debugging-port=${port}`];
 }
 
 /** The launch argv, one place, shared by `clipy chrome start` and the .app launcher. */
-export function launchArgs(home: string, port: number, env: NodeJS.ProcessEnv = process.env): string[] {
+export function launchArgs(home: ChromeHome, port: number, env: NodeJS.ProcessEnv = process.env): string[] {
   return [
     ...identityArgs(home, port),
     // The regex is fixed at launch; the marker makes target selection dynamic.
@@ -149,14 +184,14 @@ export function launchArgs(home: string, port: number, env: NodeJS.ProcessEnv = 
 }
 
 /** Name the profile before first launch so the avatar badge reads as the product. */
-function seedProfileName(home: string): void {
+function seedProfileName(home: ChromeHome): void {
   const prefs = join(profileDir(home), "Default", "Preferences");
   if (existsSync(prefs)) return;
   mkdirSync(join(profileDir(home), "Default"), { recursive: true });
-  writeFileSync(prefs, JSON.stringify({ profile: { name: APP_NAME } }));
+  writeFileSync(prefs, JSON.stringify({ profile: { name: typeof home === "string" ? APP_NAME : `${APP_NAME} (${home.instance})` } }));
 }
 
-export function readState(home: string): ChromeForClipyState | null {
+export function readState(home: ChromeHome): ChromeForClipyState | null {
   try {
     const parsed = JSON.parse(readFileSync(stateFile(home), "utf8")) as ChromeForClipyState;
     // pid 0: launched in the background, pid not known until CDP answers. The
@@ -196,20 +231,20 @@ function findListenerPid(port: number): number | null {
  * before adopting it or sending a signal, including instances from the launcher.
  * Returns the process's argument matcher when it is ours, so a follow-up flag
  * check does not re-read the command line. */
-function ownedInstance(pid: number | null, home: string, port: number): ArgMatcher | null {
+function ownedInstance(pid: number | null, home: ChromeHome, port: number): ArgMatcher | null {
   if (!pid || !processExists(pid)) return null;
   const matcher = probed(processArgs(pid), `the launch arguments of pid ${pid}`);
   return matcher && matcher(identityArgs(home, port)) ? matcher : null;
 }
 
-function ownsChrome(pid: number | null, home: string, port: number): pid is number {
+function ownsChrome(pid: number | null, home: ChromeHome, port: number): pid is number {
   return ownedInstance(pid, home, port) !== null;
 }
 
 /** Our instance, but started without today's flags (an older CLI, an old
  *  launcher app, or a flag added since). It has to be relaunched: flags only
  *  apply when Chrome starts. */
-function hasCurrentFlags(instance: ArgMatcher, home: string, port: number, env: NodeJS.ProcessEnv): boolean {
+function hasCurrentFlags(instance: ArgMatcher, home: ChromeHome, port: number, env: NodeJS.ProcessEnv): boolean {
   return instance(launchArgs(home, port, env));
 }
 
@@ -217,13 +252,13 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function extensionRecordingFile(home: string): string {
+function extensionRecordingFile(home: ChromeHome): string {
   return join(chromeForClipyDir(home), "extension-recording.json");
 }
 
 /** Notes that the Clipy extension is recording in Chrome for Clipy, until the
  *  recording's own deadline, so a relaunch for flags cannot kill it. */
-export function markExtensionRecording(home: string, recording: { recordingId: string; untilEpochMs: number } | null): void {
+export function markExtensionRecording(home: ChromeHome, recording: { recordingId: string; untilEpochMs: number } | null): void {
   if (!recording) {
     rmSync(extensionRecordingFile(home), { force: true });
     return;
@@ -232,7 +267,7 @@ export function markExtensionRecording(home: string, recording: { recordingId: s
   writeFileSync(extensionRecordingFile(home), JSON.stringify(recording), { mode: 0o600 });
 }
 
-function recordingInProgress(home: string): string | null {
+function recordingInProgress(home: ChromeHome): string | null {
   const lock = join(chromeForClipyDir(home), "capture.lock");
   if (existsSync(lock)) {
     const owner = Number(readFileSync(lock, "utf8"));
@@ -247,7 +282,18 @@ function recordingInProgress(home: string): string | null {
   } catch {
     // no marker
   }
+  try {
+    const session = JSON.parse(readFileSync(browserSessionFile(home), "utf8")) as { pid?: number };
+    if (Number.isInteger(session.pid) && session.pid! > 0 && processExists(session.pid!)) return "a clipy browser session is using it";
+  } catch {
+    // no session
+  }
   return null;
+}
+
+/** The running `clipy browser` session of an instance (cli/src/browser/). */
+export function browserSessionFile(home: ChromeHome): string {
+  return join(chromeForClipyDir(home), "browser-session.json");
 }
 
 async function waitForExit(pid: number, timeoutMs: number): Promise<boolean> {
@@ -259,10 +305,14 @@ async function waitForExit(pid: number, timeoutMs: number): Promise<boolean> {
   return true;
 }
 
-async function relaunchForFlags(pid: number, home: string): Promise<string | null> {
+function stopCommand(home: ChromeHome): string {
+  return typeof home === "string" ? "clipy chrome stop" : `clipy chrome stop --instance ${home.instance}`;
+}
+
+async function relaunchForFlags(pid: number, home: ChromeHome): Promise<string | null> {
   const busy = recordingInProgress(home);
   if (busy) {
-    return `Chrome for Clipy was started without the current launch flags, but ${busy}. Finish that recording, then run \`clipy chrome stop\` and try again`;
+    return `Chrome for Clipy was started without the current launch flags, but ${busy}. Finish that recording, then run \`${stopCommand(home)}\` and try again`;
   }
   return (await stopProcess(pid)) ? null : `Chrome for Clipy (pid ${pid}) did not exit for a relaunch`;
 }
@@ -308,13 +358,13 @@ export interface ChromeStatus {
   error?: string;
 }
 
-export async function chromeStatus(home: string, platform: NodeJS.Platform): Promise<ChromeStatus> {
+export async function chromeStatus(home: ChromeHome, platform: NodeJS.Platform): Promise<ChromeStatus> {
   const state = readState(home);
-  const port = state?.port ?? DEFAULT_CDP_PORT;
+  const port = state?.port ?? savedPort(home) ?? DEFAULT_CDP_PORT;
   const cdp = await cdpReachable(port);
   const base = {
     profileDir: profileDir(home),
-    appInstalled: platform === "darwin" ? existsSync(appBundlePath(home)) : false,
+    appInstalled: platform === "darwin" ? existsSync(appBundlePath(baseHome(home))) : false,
   };
   try {
     // The pid can go stale after a relaunch. Verify the current listener before
@@ -358,14 +408,19 @@ function appBundleOf(binary: string): string | null {
   return /^(.+\.app)\/Contents\/MacOS\/[^/]+$/.exec(binary)?.[1] ?? null;
 }
 
+/** The pid in what `lsappinfo info` prints: `"pid"=71073` up to macOS 26,
+ *  `pid = 71073` among other fields from macOS 27. Exported for tests. */
+export function pidFromLsappinfo(info: string): number | null {
+  const pid = Number(/(?:"pid"=|\bpid = )(\d+)/.exec(info)?.[1]);
+  return Number.isInteger(pid) && pid > 0 ? pid : null;
+}
+
 /** The pid of the frontmost app. `lsappinfo` answers in a few milliseconds,
  *  which matters: the guard below races Chrome's own activation. */
 function frontmostPid(): number | null {
   const asn = spawnSync("lsappinfo", ["front"], { encoding: "utf8" }).stdout?.trim();
   if (!asn) return null;
-  const info = spawnSync("lsappinfo", ["info", "-only", "pid", asn], { encoding: "utf8" }).stdout ?? "";
-  const pid = Number(/"pid"=(\d+)/.exec(info)?.[1]);
-  return Number.isInteger(pid) && pid > 0 ? pid : null;
+  return pidFromLsappinfo(spawnSync("lsappinfo", ["info", "-only", "pid", asn], { encoding: "utf8" }).stdout ?? "");
 }
 
 /** Activate an app by pid. By pid, not bundle id, because the app the user was
@@ -381,7 +436,7 @@ function activatePid(pid: number): void {
  *  itself about half a second into startup anyway. While the launch settles,
  *  hand focus back to whatever the user was in whenever OUR instance takes it.
  *  The user switching apps themselves is left alone. */
-function guardFocus(home: string, port: number): () => void {
+function guardFocus(home: ChromeHome, port: number): () => void {
   const previous = frontmostPid();
   if (previous === null) return () => {};
   const timer = setInterval(() => {
@@ -431,7 +486,7 @@ function launchPending(state: ChromeForClipyState): boolean {
 /** How long `stop` waits for a still-starting background launch to open CDP. */
 const PENDING_STOP_WAIT_MS = 10_000;
 
-async function waitForOwnedListener(home: string, port: number, timeoutMs: number): Promise<number | null> {
+async function waitForOwnedListener(home: ChromeHome, port: number, timeoutMs: number): Promise<number | null> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const listener = findListenerPid(port);
@@ -452,23 +507,135 @@ export interface StartChromeOptions {
 }
 
 export async function startChrome(
-  home: string,
+  home: ChromeHome,
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
-  port: number,
+  /** null: the instance's own port, chosen while no other launch can take it. */
+  port: number | null,
   opts: StartChromeOptions = {},
 ): Promise<{ ok: true; state: ChromeForClipyState } | { ok: false; error: string }> {
   if (env.CLIPY_DISABLE_CDP === "1") return { ok: false, error: "Chrome for Clipy requires CDP, but CLIPY_DISABLE_CDP=1" };
+  const unlock = await acquireLaunchLock(baseHome(home));
+  if (!unlock) return { ok: false, error: "another Chrome for Clipy instance is still starting; try again in a moment" };
   try {
-    return await startChromeVerified(home, env, platform, port, opts);
+    return await startChromeVerified(home, env, platform, port ?? (await instancePort(home)), opts);
   } catch (error) {
     if (error instanceof OwnershipUnverifiableError) return { ok: false, error: error.message };
     throw error;
+  } finally {
+    unlock();
   }
 }
 
+const LAUNCH_LOCK_WAIT_MS = 30_000;
+
+/** One launch at a time across all instances: concurrent launches are the
+ *  pattern seen to take focus reliably on macOS, and two of them could also
+ *  pick the same free port. A lock whose owner is gone is taken over. */
+async function acquireLaunchLock(home: string): Promise<(() => void) | null> {
+  const lock = join(chromeForClipyDir(home), "launch.lock");
+  mkdirSync(chromeForClipyDir(home), { recursive: true });
+  const deadline = Date.now() + LAUNCH_LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      writeFileSync(lock, String(process.pid), { flag: "wx", mode: 0o600 });
+      return () => rmSync(lock, { force: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+    let owner = 0;
+    let ageMs = 0;
+    try {
+      owner = Number(readFileSync(lock, "utf8"));
+      ageMs = Date.now() - statSync(lock).mtimeMs;
+    } catch {
+      continue; // released between the two calls
+    }
+    // An empty file is a lock being written right now, unless it stays empty.
+    const dead = owner > 0 ? !processExists(owner) : ageMs > 2000;
+    if (dead || ageMs > 2 * LAUNCH_LOCK_WAIT_MS) {
+      rmSync(lock, { force: true });
+      continue;
+    }
+    if (Date.now() >= deadline) return null;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+/** Every instance on disk: the default one, then the named ones. */
+export function listInstances(home: string): string[] {
+  const base = chromeForClipyDir(home);
+  let names: string[] = [];
+  try {
+    names = readdirSync(base, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && instanceError(entry.name) === null)
+      .map((entry) => entry.name)
+      .filter((name) => ["profile", "state.json", "port"].some((file) => existsSync(join(base, name, file))));
+  } catch {
+    // nothing started yet
+  }
+  return [DEFAULT_INSTANCE, ...names.filter((name) => name !== DEFAULT_INSTANCE).sort()];
+}
+
+function portFile(where: ChromeHome): string {
+  return join(chromeForClipyDir(where), "port");
+}
+
+/** The port an instance starts on when the caller names none: 9333 for the
+ *  default, and for a named one the port it was given the first time, so the
+ *  number stays the same across restarts. */
+export async function instancePort(where: ChromeHome): Promise<number> {
+  if (typeof where === "string") return DEFAULT_CDP_PORT;
+  const running = readState(where);
+  if (running) return running.port;
+  const taken = new Set<number>();
+  for (const name of listInstances(where.home)) {
+    if (name === where.instance) continue;
+    const other = chromeHome(where.home, name);
+    const port = readState(other)?.port ?? savedPort(other);
+    if (port) taken.add(port);
+  }
+  const saved = savedPort(where);
+  if (saved && !taken.has(saved)) return saved;
+  for (let port = DEFAULT_CDP_PORT + 1; port < DEFAULT_CDP_PORT + 200; port++) {
+    if (taken.has(port) || !(await portFree(port))) continue;
+    mkdirSync(chromeForClipyDir(where), { recursive: true });
+    writeFileSync(portFile(where), String(port));
+    return port;
+  }
+  throw new Error("no free port for another Chrome for Clipy instance");
+}
+
+function savedPort(where: ChromeHome): number | null {
+  if (typeof where === "string") return DEFAULT_CDP_PORT;
+  try {
+    const port = Number(readFileSync(portFile(where), "utf8"));
+    return Number.isInteger(port) && port > 0 && port <= 65535 ? port : null;
+  } catch {
+    return null;
+  }
+}
+
+function portFree(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const probe = createServer();
+    probe.once("error", () => resolve(false));
+    probe.listen(port, "127.0.0.1", () => probe.close(() => resolve(true)));
+  });
+}
+
+/** Deletes a stopped named instance with its profile (and its sign-ins). */
+export async function cleanInstance(where: ChromeHome): Promise<{ ok: boolean; error?: string }> {
+  if (typeof where === "string") return { ok: false, error: "the default instance is not cleaned; name one with --instance" };
+  const status = await chromeStatus(where, process.platform);
+  if (status.error) return { ok: false, error: status.error };
+  if (status.running) return { ok: false, error: `${where.instance} is running; stop it first with \`${stopCommand(where)}\`` };
+  rmSync(chromeForClipyDir(where), { recursive: true, force: true });
+  return { ok: true };
+}
+
 async function startChromeVerified(
-  home: string,
+  home: ChromeHome,
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
   port: number,
@@ -512,7 +679,7 @@ async function startChromeVerified(
           pid: listener,
           port,
           startedAt: existing?.startedAt ?? new Date().toISOString(),
-          binary: existing?.binary ?? resolveChromeBinary(env, platform, home) ?? "",
+          binary: existing?.binary ?? resolveChromeBinary(env, platform) ?? "",
         };
         mkdirSync(chromeForClipyDir(home), { recursive: true });
         writeFileSync(stateFile(home), `${JSON.stringify(state, null, 2)}\n`);
@@ -528,7 +695,7 @@ async function startChromeVerified(
   if (existing && launchPending(existing)) {
     return { ok: false, error: `Chrome for Clipy is still starting on port ${existing.port}; try again in a moment` };
   }
-  const binary = resolveChromeBinary(env, platform, home);
+  const binary = resolveChromeBinary(env, platform);
   if (!binary) {
     return { ok: false, error: "Google Chrome not found; install it or set CLIPY_CHROME_BINARY" };
   }
@@ -623,9 +790,9 @@ async function startChromeVerified(
   }
 }
 
-export async function stopChrome(home: string): Promise<{ ok: boolean; stopped: boolean; error?: string }> {
+export async function stopChrome(home: ChromeHome): Promise<{ ok: boolean; stopped: boolean; error?: string }> {
   const state = readState(home);
-  const port = state?.port ?? DEFAULT_CDP_PORT;
+  const port = state?.port ?? savedPort(home) ?? DEFAULT_CDP_PORT;
   let pid: number | null;
   try {
     pid = state && ownsChrome(state.pid, home, port) ? state.pid : null;
@@ -641,7 +808,7 @@ export async function stopChrome(home: string): Promise<{ ok: boolean; stopped: 
         return {
           ok: false,
           stopped: false,
-          error: `Chrome for Clipy is still starting on port ${port}; run \`clipy chrome stop\` again in a moment`,
+          error: `Chrome for Clipy is still starting on port ${port}; run \`${stopCommand(home)}\` again in a moment`,
         };
       }
     }
@@ -1254,4 +1421,25 @@ export function installApp(
 `,
   );
   return { ok: true, path: bundle };
+}
+
+// ---------------------------------------------------------------------------
+// For `clipy browser` (cli/src/browser/)
+// ---------------------------------------------------------------------------
+
+/** Brings one tab of a verified instance forward, for a person to use it. The
+ *  only place `clipy browser` raises a window, and only for signing in. */
+export async function raiseTabForPerson(pid: number, port: number, targetId: string, platform: NodeJS.Platform): Promise<void> {
+  await fetch(`http://127.0.0.1:${port}/json/activate/${encodeURIComponent(targetId)}`, { signal: AbortSignal.timeout(3000) });
+  if (platform === "darwin") activatePid(pid);
+}
+
+/** Watches for Chrome pulling itself forward when the page opens a tab, and
+ *  hands focus back to the app the person was in (macOS; nothing to do
+ *  elsewhere). Call `tabOpened` for every tab the agent caused. */
+export function guardAgentTabs(chromePid: number, platform: NodeJS.Platform): { tabOpened(): void; stop(): void } {
+  if (platform !== "darwin" || chromePid <= 0) return { tabOpened: () => {}, stop: () => {} };
+  const guard = createTabStealGuard(chromePid, activatePid);
+  const stop = watchFrontmost((pid) => guard.frontChanged(pid));
+  return { tabOpened: () => guard.tabOpened(), stop };
 }

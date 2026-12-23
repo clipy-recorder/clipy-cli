@@ -66,7 +66,25 @@ export interface BorrowedVideo {
   release: () => void;
 }
 
+/**
+ * A copy the import keeps: the same picture, with its sound, in a file an
+ * ordinary player opens. H.264 and AAC in MP4 when the site has them, because
+ * that plays everywhere; yt-dlp joins the two tracks with ffmpeg.
+ */
+export interface KeepPlan {
+  ffmpegBin: string;
+}
+
+const KEEP_FORMAT = "bv*[height<=720]+ba/b[height<=720]";
+const KEEP_LOOM_FORMAT = "bv*[height<=720]+ba/b[height<=720]/bv*+ba/b";
+
+function keepArgs(keep: KeepPlan): string[] {
+  return ["--ffmpeg-location", keep.ffmpegBin, "--merge-output-format", "mp4", "-S", "vcodec:h264,acodec:aac"];
+}
+
 export class VideoUnavailableError extends Error {
+  /** The site answered and the answer was no: asking again changes nothing. */
+  fatal = false;
   constructor(message: string) {
     super(message);
     this.name = "VideoUnavailableError";
@@ -247,7 +265,9 @@ async function downloadWithRetries(
     last = result.stderr;
     const kind = classifyFailure(last);
     if (!isRetriable(kind)) {
-      throw new VideoUnavailableError(`yt-dlp could not download the video for frame extraction: ${lastLine(last)}`);
+      const error = new VideoUnavailableError(`yt-dlp could not download the video for frame extraction: ${lastLine(last)}`);
+      error.fatal = true;
+      throw error;
     }
     if (attempt === MAX_ATTEMPTS) break;
 
@@ -288,8 +308,24 @@ export function borrowYoutubeVideo(input: {
   url: string;
   durationMs: number;
   notify: (msg: string) => void;
+  /** Set when the import keeps the copy: it is then downloaded with its sound. */
+  keep?: KeepPlan;
 }): Promise<BorrowedVideo> {
-  return borrowRemoteVideo(input, { format: DEFAULT_FORMAT, extraArgs: [] }, YOUTUBE_ESCALATIONS);
+  const classic = { base: { format: DEFAULT_FORMAT, extraArgs: [] as string[] }, escalations: YOUTUBE_ESCALATIONS };
+  if (!input.keep) return borrowRemoteVideo(input, classic.base, classic.escalations);
+  const extra = keepArgs(input.keep);
+  return borrowRemoteVideo(
+    input,
+    { format: KEEP_FORMAT, extraArgs: extra },
+    YOUTUBE_ESCALATIONS.map((step) => ({
+      ...step,
+      plan: {
+        format: step.plan.format === DEFAULT_FORMAT ? KEEP_FORMAT : step.plan.format,
+        extraArgs: [...step.plan.extraArgs, ...extra],
+      },
+    })),
+    classic,
+  );
 }
 
 /** The same borrow, against Loom's renditions and without YouTube's ladder. */
@@ -298,14 +334,19 @@ export function borrowLoomVideo(input: {
   url: string;
   durationMs: number;
   notify: (msg: string) => void;
+  keep?: KeepPlan;
 }): Promise<BorrowedVideo> {
-  return borrowRemoteVideo(input, { format: LOOM_FORMAT, extraArgs: [] }, []);
+  const classic = { base: { format: LOOM_FORMAT, extraArgs: [] as string[] }, escalations: [] as Escalation[] };
+  if (!input.keep) return borrowRemoteVideo(input, classic.base, classic.escalations);
+  return borrowRemoteVideo(input, { format: KEEP_LOOM_FORMAT, extraArgs: keepArgs(input.keep) }, [], classic);
 }
 
 async function borrowRemoteVideo(
-  input: { ytDlpBin: string; url: string; durationMs: number; notify: (msg: string) => void },
+  input: { ytDlpBin: string; url: string; durationMs: number; notify: (msg: string) => void; keep?: KeepPlan },
   base: AttemptPlan,
   escalations: Escalation[],
+  /** The picture-only plan, tried when the plan with sound is refused outright. */
+  pictureOnly?: { base: AttemptPlan; escalations: Escalation[] },
 ): Promise<BorrowedVideo> {
   if (input.durationMs > MAX_DURATION_MS) {
     throw new VideoUnavailableError(
@@ -323,11 +364,28 @@ async function borrowRemoteVideo(
   };
 
   try {
-    input.notify("Downloading a low-resolution (≤720p) copy of the video for frame extraction — it is deleted the moment the frames are cut…");
-    await downloadWithRetries(dir, input, base, escalations);
+    input.notify(
+      input.keep
+        ? "Downloading a copy of the video (720p at most, with its sound). It stays in the import's folder so you can watch it…"
+        : "Downloading a low-resolution (≤720p) copy of the video for frame extraction — it is deleted the moment the frames are cut…",
+    );
+    try {
+      await downloadWithRetries(dir, input, base, escalations);
+    } catch (e) {
+      // A refusal of the plan with sound (no such format, no way to join the
+      // tracks) says nothing about the picture, and the frames need only that.
+      if (!pictureOnly || !(e instanceof VideoUnavailableError) || !e.fatal) throw e;
+      input.notify("note: the copy with sound was refused; downloading the picture alone so the frames can still be cut.");
+      clearDir(dir);
+      await downloadWithRetries(dir, input, pictureOnly.base, pictureOnly.escalations);
+    }
 
-    const file = readdirSync(dir).find((f) => f.startsWith("source."));
-    if (!file || !existsSync(join(dir, file)) || statSync(join(dir, file)).size === 0) {
+    // When yt-dlp could not join the tracks it leaves both on disk; the
+    // picture is the larger one, and the only one frames can be cut from.
+    const file = readdirSync(dir)
+      .filter((f) => f.startsWith("source.") && statSync(join(dir, f)).size > 0)
+      .sort((a, b) => statSync(join(dir, b)).size - statSync(join(dir, a)).size)[0];
+    if (!file) {
       throw new VideoUnavailableError("the download produced no usable video file, so frames were skipped.");
     }
 

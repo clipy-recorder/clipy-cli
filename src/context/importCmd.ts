@@ -6,15 +6,19 @@
  * the classification brain. Phase 1 uploads the transcript bundle and the
  * server answers with a verdict — what kind of video this is, whether the
  * transcript stands alone, and if not, exactly which timestamps to look at.
- * Phase 2 fetches only those frames and uploads them. The CLI never decides a
- * profile locally, so a local-only run (no --sync) stays honestly
- * transcript-only and makes no claim about sufficiency.
+ * Phase 2 fetches only those frames and uploads them.
+ *
+ * Without --sync nothing leaves this machine, and the import still looks at
+ * the video: it scans the picture for changes, adds the moments where the
+ * words lean on the screen, and cuts a frame of each (localFramePlan.ts).
+ * That pick is rules, not a model, so each frame says why it was taken and the
+ * document makes no claim that the frames are everything worth seeing.
  */
 
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, extname, join, resolve } from "node:path";
 
 import {
   buildManifest,
@@ -61,7 +65,10 @@ import { shellArg } from "./shellArg.js";
 import { looksLikeStaleBinary } from "./retry.js";
 import { probeVideo } from "./probe.js";
 import { extractFrames, type ExtractedFrame } from "./frames.js";
+import { resolveFf } from "./ffmpeg.js";
 import { borrowLocalVideo, borrowLoomVideo, borrowYoutubeVideo, type BorrowedVideo } from "./videoFetch.js";
+import { detectSceneChanges, type SceneChange } from "./sceneChanges.js";
+import { defaultFrameBudget, planLocalFrames, type LocalFramePick } from "./localFramePlan.js";
 
 export interface ImportOptions {
   apiUrl: string;
@@ -74,8 +81,18 @@ export interface ImportOptions {
   tags: string[];
   folder?: string;
   sync: boolean;
-  /** false = --no-frames: sync, take the verdict, but never download media. */
+  /** false = --no-frames: never download media. With --sync the verdict is
+   *  still taken; without it the bundle stays transcript-only. */
   frames: boolean;
+  /** --frames: cut frames where the default leaves them out (a video over an
+   *  hour, the videos of a playlist). */
+  forceFrames?: boolean;
+  /** False only for --no-keep-video: the downloaded copy is deleted after the frames are cut. */
+  keepVideo?: boolean;
+  /** --max-frames: how many frames an import without --sync picks by itself. */
+  maxFrames?: number;
+  /** Internal: this video is one of a playlist's. */
+  inPlaylist?: boolean;
   /** --frame-at: moments the user wants a frame of, on top of the server's. */
   frameAtMs: number[];
   /** --playlist: a watch link that also carries &list= imports the whole list. */
@@ -273,6 +290,9 @@ function rerunCommand(target: string, opts: ImportOptions): string {
   if (opts.folder) parts.push("--folder", quote(opts.folder));
   for (const tag of opts.tags) parts.push("--tag", quote(tag));
   if (opts.frameAtMs.length > 0) parts.push("--frame-at", opts.frameAtMs.map((t) => fmtClock(t)).join(","));
+  if (opts.forceFrames) parts.push("--frames");
+  if (opts.maxFrames !== undefined) parts.push("--max-frames", String(opts.maxFrames));
+  if (opts.keepVideo === false) parts.push("--no-keep-video");
   // Keep the run's mode: a local-only import must not be told to upload.
   // Never carry --no-frames: every caller prints this to fill in missing
   // frames, and the opt-out would skip them again on every retry.
@@ -644,19 +664,50 @@ function captionForFrame(moments: PlannedMoment[] | undefined, timestampMs: numb
 }
 
 /** Writes into a temp sibling then renames, so a failure never leaves a half bundle. */
-function writeBundle(
-  dir: string,
-  compiled: Compiled,
-  frames: ExtractedFrame[] = [],
-  preferredName?: string,
-): { path: string; rewritten: boolean } {
-  mkdirSync(dir, { recursive: true });
-  const bundlePath = chooseBundleDir(dir, {
+/** The copy of the video a local import keeps, as `video.<ext>` in its folder. */
+const KEPT_VIDEO_STEM = "video";
+
+function keptVideoIn(bundlePath: string): string | null {
+  try {
+    const file = readdirSync(bundlePath).find(
+      (name) => name.startsWith(`${KEPT_VIDEO_STEM}.`) && statSync(join(bundlePath, name)).size > 0,
+    );
+    return file ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function bundleDirFor(dir: string, compiled: Compiled, preferredName?: string): string {
+  return chooseBundleDir(dir, {
     title: compiled.manifest.title,
     source: compiled.manifest.source,
     fingerprint: compiled.fingerprint,
     ...(preferredName ? { preferredName } : {}),
   });
+}
+
+/** A rename when both ends share a disk (a file already in the folder), a
+ *  copy when they do not (a fresh download in the temp directory). */
+function placeFile(from: string, to: string): void {
+  try {
+    renameSync(from, to);
+  } catch {
+    copyFileSync(from, to);
+  }
+}
+
+function writeBundle(
+  dir: string,
+  compiled: Compiled,
+  frames: ExtractedFrame[] = [],
+  preferredName?: string,
+  /** `video`: a copy to put in the folder. `carry`: keep the one already there. */
+  keep: { video?: { path: string; file: string } | null; carry?: boolean } = {},
+): { path: string; rewritten: boolean } {
+  mkdirSync(dir, { recursive: true });
+  const bundlePath = bundleDirFor(dir, compiled, preferredName);
+  const carry = keep.carry ?? true;
 
   const contents: Record<string, string> = {
     [AREC_CANONICAL_FILENAME]: compiled.markdown,
@@ -676,7 +727,8 @@ function writeBundle(
       );
     }
     rewritten = !sameBundle(bundlePath, contents);
-    if (!rewritten && frames.length === 0) return { path: bundlePath, rewritten: false };
+    const videoUnchanged = !keep.video && (carry || !keptVideoIn(bundlePath));
+    if (!rewritten && frames.length === 0 && videoUnchanged) return { path: bundlePath, rewritten: false };
   }
 
   const staging = mkdtempSync(join(dir, ".clipy-context-tmp-"));
@@ -685,6 +737,12 @@ function writeBundle(
     if (frames.length > 0) {
       mkdirSync(join(staging, "frames"), { recursive: true });
       for (const frame of frames) copyFileSync(frame.path, join(staging, "frames", frame.file));
+    }
+    if (keep.video) {
+      placeFile(keep.video.path, join(staging, keep.video.file));
+    } else if (carry) {
+      const existing = keptVideoIn(bundlePath);
+      if (existing) renameSync(join(bundlePath, existing), join(staging, existing));
     }
     rmSync(bundlePath, { recursive: true, force: true });
     renameSync(staging, bundlePath);
@@ -923,6 +981,16 @@ async function uploadFrames(
   };
 }
 
+/** Chooses the timestamps once the video is on disk. */
+type FramePlanner = (videoPath: string) => Promise<number[]>;
+
+/**
+ * A single video up to this long gets its frames without being asked. A longer
+ * one is a large download for a talk that mostly stands on its words, so it
+ * waits for --frames.
+ */
+const AUTO_FRAMES_MAX_DURATION_MS = 60 * 60_000;
+
 /**
  * Phase 2, end to end: get the media, cut the frames the server asked for,
  * upload them, and always let go of the borrowed video.
@@ -931,36 +999,82 @@ async function uploadFrames(
  * already synced, so a missing ffmpeg or an undownloadable video costs the user
  * the pictures, not the import.
  */
+interface CollectedFrames {
+  frames: ExtractedFrame[];
+  workDir: string | null;
+  failure: string | null;
+  planned: number;
+  /** The copy to put in the bundle, when this import keeps one. */
+  video: { path: string; file: string } | null;
+  /** True when the copy already in the folder turned out to be unusable. */
+  dropKept: boolean;
+  /** Deletes the download. Call it after the bundle is written. */
+  release: () => void;
+}
+
 async function collectFrames(
   compiled: Compiled,
-  timestampsMs: number[],
+  plan: number[] | FramePlanner,
   opts: ImportOptions,
-): Promise<{ frames: ExtractedFrame[]; workDir: string | null; failure: string | null }> {
+  /** `want`: keep the downloaded copy. `reuse`: a copy already in the folder. */
+  keep: { want: boolean; reuse: string | null } = { want: false, reuse: null },
+): Promise<CollectedFrames> {
   let borrowed: BorrowedVideo | null = null;
   const workDir = mkdtempSync(join(tmpdir(), "clipy-frames-out-"));
+  const nothing = (failure: string): CollectedFrames => {
+    rmSync(workDir, { recursive: true, force: true });
+    return { frames: [], workDir: null, failure, planned: 0, video: null, dropKept: false, release: () => {} };
+  };
+  const remote = compiled.media.kind !== "local";
+  const reused = remote && keep.reuse !== null;
 
   try {
     if (compiled.media.kind === "local") {
       borrowed = borrowLocalVideo(compiled.media.path);
-    } else if (compiled.media.kind === "youtube") {
-      borrowed = await borrowYoutubeVideo({
-        ytDlpBin: compiled.media.ytDlpBin,
-        url: compiled.media.url,
-        durationMs: compiled.media.durationMs,
-        notify,
-      });
+    } else if (keep.reuse !== null) {
+      notify("Using the copy of the video already in this folder.");
+      borrowed = borrowLocalVideo(keep.reuse);
     } else {
-      // First point in a Loom import that needs a binary at all. Resolving it
-      // here — inside the block whose every failure is a warning — is what keeps
-      // a missing yt-dlp costing the user the pictures rather than the import.
-      borrowed = await borrowLoomVideo({
-        ytDlpBin: await resolveYtDlp(notify),
-        url: compiled.media.url,
-        durationMs: compiled.media.durationMs,
-        notify,
-      });
+      // A kept copy is joined from two tracks by ffmpeg, so ffmpeg is found
+      // before the download rather than after it: a missing ffmpeg then costs
+      // no bandwidth.
+      const keepPlan = keep.want ? { ffmpegBin: await resolveFf("ffmpeg", notify) } : undefined;
+      if (compiled.media.kind === "youtube") {
+        borrowed = await borrowYoutubeVideo({
+          ytDlpBin: compiled.media.ytDlpBin,
+          url: compiled.media.url,
+          durationMs: compiled.media.durationMs,
+          notify,
+          ...(keepPlan ? { keep: keepPlan } : {}),
+        });
+      } else {
+        // First point in a Loom import that needs a binary at all. Resolving it
+        // here — inside the block whose every failure is a warning — is what keeps
+        // a missing yt-dlp costing the user the pictures rather than the import.
+        borrowed = await borrowLoomVideo({
+          ytDlpBin: await resolveYtDlp(notify),
+          url: compiled.media.url,
+          durationMs: compiled.media.durationMs,
+          notify,
+          ...(keepPlan ? { keep: keepPlan } : {}),
+        });
+      }
     }
+  } catch (e) {
+    return nothing((e as Error).message);
+  }
 
+  const video =
+    remote && (keep.want || reused)
+      ? { path: borrowed.path, file: reused ? basename(borrowed.path) : `${KEPT_VIDEO_STEM}${extname(borrowed.path) || ".mp4"}` }
+      : null;
+  // Without a copy to keep, the download goes the moment the frames are cut.
+  const release = video ? borrowed.release : () => {};
+
+  try {
+    // A planner needs the video in hand (it scans the picture), so it runs
+    // here, between the borrow and the release.
+    const timestampsMs = typeof plan === "function" ? await plan(borrowed.path) : plan;
     const frames = await extractFrames({
       videoPath: borrowed.path,
       timestampsMs,
@@ -968,12 +1082,16 @@ async function collectFrames(
       notify,
     });
     notify(`Extracted ${frames.length} of ${timestampsMs.length} frames.`);
-    return { frames, workDir, failure: null };
+    // A copy that was already here and gives no frames is not worth keeping:
+    // dropping it makes the next run download a fresh one.
+    const unusable = reused && timestampsMs.length > 0 && frames.length === 0;
+    return { frames, workDir, failure: null, planned: timestampsMs.length, video: unusable ? null : video, dropKept: unusable, release };
   } catch (e) {
     rmSync(workDir, { recursive: true, force: true });
-    return { frames: [], workDir: null, failure: (e as Error).message };
+    // The download itself worked, so the person still gets the video to watch.
+    return { frames: [], workDir: null, failure: (e as Error).message, planned: 0, video: reused ? null : video, dropKept: reused, release };
   } finally {
-    borrowed?.release();
+    if (!video) borrowed.release();
   }
 }
 
@@ -1064,7 +1182,18 @@ export async function importSingle(target: string, opts: ImportOptions): Promise
   }
 
   const outputDir = resolve(opts.outputDir ?? process.cwd());
-  let { path: bundlePath, rewritten } = writeBundle(outputDir, compiled, [], opts.bundleName);
+  // A copy of the video from an earlier run stays where it is unless the user
+  // turned keeping off. Only a bundle that stays on this machine names it.
+  const carryVideo = opts.keepVideo !== false;
+  const keepVideo = carryVideo && !opts.sync;
+  const keptBefore = keepVideo ? keptVideoIn(bundleDirFor(outputDir, compiled, opts.bundleName)) : null;
+  const withLocalVideo = (c: Compiled, file: string | null): Compiled => {
+    const { localVideo: _dropped, ...rest } = c.manifest;
+    const manifest: ArecManifest = file ? { ...rest, localVideo: { file } } : rest;
+    return { ...c, manifest, markdown: renderArecMarkdown(manifest, c.transcript) };
+  };
+  if (keptBefore) compiled = withLocalVideo(compiled, keptBefore);
+  let { path: bundlePath, rewritten } = writeBundle(outputDir, compiled, [], opts.bundleName, { carry: carryVideo });
 
   let synced: SyncResult | null = null;
   let uploadedFrames: ExtractedFrame[] = [];
@@ -1107,11 +1236,31 @@ export async function importSingle(target: string, opts: ImportOptions): Promise
    * rewrite the local bundle around them. Every failure is a warning.
    */
   const attachFrames = async (
-    timestampsMs: number[],
+    plan: number[] | FramePlanner,
     classification: ServerClassification | null,
     serverTimes: number[],
+    /** Why each frame was taken, for an import that picked them itself. */
+    localCaption?: (timestampMs: number) => string | undefined,
   ): Promise<void> => {
-    const { frames, workDir, failure } = await collectFrames(compiled, timestampsMs, opts);
+    const collected = await collectFrames(compiled, plan, opts, {
+      want: keepVideo,
+      reuse: keepVideo && keptBefore ? join(bundlePath, keptBefore) : null,
+    });
+    const { frames, workDir } = collected;
+    if (keepVideo) compiled = withLocalVideo(compiled, collected.video?.file ?? null);
+    // extractFrames skips a frame it cannot cut and carries on, so a video
+    // that will not decode comes back as "no error, no frames". With a server
+    // verdict the completeness block already says so. Without one, nothing
+    // would: the bundle would read as a finished transcript-only import, and a
+    // playlist would never retry it.
+    const failure =
+      collected.failure ??
+      (!classification && collected.planned > 0 && frames.length === 0
+        ? `none of the ${collected.planned} picked moment${collected.planned === 1 ? "" : "s"} could be cut from the video`
+        : null);
+    const missingText = Array.isArray(plan)
+      ? `${plan.length} frame${plan.length === 1 ? "" : "s"} of visual evidence`
+      : "the frames of this video";
     if (failure) {
       // A Loom import reaches yt-dlp for the first time HERE, so "could not
       // install yt-dlp" is a failure mode this branch can see, with its own fix.
@@ -1135,7 +1284,7 @@ export async function importSingle(target: string, opts: ImportOptions): Promise
           (synced
             ? `  Created: ${synced.publicId}: transcript, summary text${classification ? ` and the ${classification.videoType} classification` : ""} are all in your library.\n`
             : `  The transcript bundle is written: ${bundlePath}\n`) +
-          `  Missing: ${timestampsMs.length} frame${timestampsMs.length === 1 ? "" : "s"} of visual evidence.\n` +
+          `  Missing: ${missingText}.\n` +
           `  Why: ${failure.split("\n").join("\n  ")}\n` +
           `  To finish it once that is sorted, re-run:\n    ${rerunCommand(target, opts)}`,
       );
@@ -1176,7 +1325,9 @@ export async function importSingle(target: string, opts: ImportOptions): Promise
         compiled,
         classification,
         frames.map((f) => {
-          const caption = captionForFrame(classification?.moments, f.timestampMs);
+          const caption = localCaption
+            ? localCaption(f.timestampMs)
+            : captionForFrame(classification?.moments, f.timestampMs);
           return {
             timestampMs: f.timestampMs,
             file: f.file,
@@ -1186,11 +1337,26 @@ export async function importSingle(target: string, opts: ImportOptions): Promise
             ...(caption ? { caption } : {}),
           };
         }),
-        classification ? completenessOf(classification, attachedServerFrames, serverTimes.length) : undefined,
+        classification
+          ? completenessOf(classification, attachedServerFrames, serverTimes.length)
+          : failure && frames.length === 0
+            ? // No server verdict to hang this on, but the document still has to
+              // say that its pictures are missing and how to get them.
+              {
+                status: "incomplete",
+                reasonCode: warnings[warnings.length - 1].code,
+                reason: warnings[warnings.length - 1].error,
+                rerunCommand: rerunCommand(target, opts),
+              }
+            : undefined,
       );
-      ({ path: bundlePath } = writeBundle(outputDir, compiled, frames, opts.bundleName));
+      ({ path: bundlePath } = writeBundle(outputDir, compiled, frames, opts.bundleName, {
+        video: collected.video,
+        carry: carryVideo && !collected.dropKept,
+      }));
     } finally {
       if (workDir) rmSync(workDir, { recursive: true, force: true });
+      collected.release();
     }
   };
 
@@ -1251,10 +1417,47 @@ export async function importSingle(target: string, opts: ImportOptions): Promise
       compiled = withVisualEvidence(compiled, classification, [], completenessOf(classification));
       ({ path: bundlePath } = writeBundle(outputDir, compiled, [], opts.bundleName));
     }
+  } else if (opts.frames && (opts.forceFrames || (!opts.inPlaylist && durationMs <= AUTO_FRAMES_MAX_DURATION_MS))) {
+    // No server here, and none needed: look at the video on this machine.
+    let picks: LocalFramePick[] = [];
+    const planner: FramePlanner = async (videoPath) => {
+      const lengthMs = durationMs > 0 ? durationMs : (await probeVideo(videoPath)).durationMs;
+      let sceneChanges: SceneChange[] = [];
+      try {
+        notify("Scanning the video for the moments where the picture changes…");
+        sceneChanges = await detectSceneChanges({ videoPath, durationMs: lengthMs, notify });
+      } catch (e) {
+        // The words still name moments, so a failed scan costs coverage, not frames.
+        notify(`note: the scan did not finish (${(e as Error).message.split("\n")[0]}); picking frames from the transcript alone.`);
+      }
+      picks = planLocalFrames({
+        durationMs: lengthMs,
+        requestedMs: userFrameTimes,
+        gaps: compiled.manifest.sufficiency?.gaps ?? [],
+        sceneChanges,
+        budget: opts.maxFrames ?? defaultFrameBudget(lengthMs),
+      });
+      const count = (source: LocalFramePick["source"]): number => picks.filter((p) => p.source === source).length;
+      const parts = [
+        count("requested") ? `${count("requested")} you asked for` : "",
+        count("spoken_reference") ? `${count("spoken_reference")} where the words lean on the screen` : "",
+        count("opening") ? "the opening" : "",
+        count("scene_change") ? `${count("scene_change")} where the picture changes` : "",
+        count("overview") ? `${count("overview")} overview` : "",
+      ].filter(Boolean);
+      notify(`Picked ${picks.length} moment${picks.length === 1 ? "" : "s"}${parts.length ? `: ${parts.join(", ")}` : ""}.`);
+      return picks.map((p) => p.timestampMs);
+    };
+    await attachFrames(planner, null, [], (timestampMs) => picks.find((p) => p.timestampMs === timestampMs)?.caption);
   } else if (userFrameTimes.length > 0) {
-    // No server here: the user picked the moments, so cut exactly those.
+    // Frames are off for this video by default (over an hour, or one of a
+    // playlist's), but the user named moments, so cut exactly those.
     notify(`Cutting ${userFrameTimes.length} frame${userFrameTimes.length === 1 ? "" : "s"} you asked for with --frame-at…`);
     await attachFrames(userFrameTimes, null, []);
+  } else if (opts.frames && !opts.inPlaylist) {
+    notify(
+      `This video is ${fmtClock(durationMs)} long, so it was imported as a transcript without downloading it. To cut frames as well, run:\n    ${rerunCommand(target, { ...opts, forceFrames: true })}`,
+    );
   }
 
   return { compiled, bundlePath, rewritten, synced, uploadedFrames, frameUpload, warnings };
@@ -1283,6 +1486,8 @@ export function singleImportJson(result: SingleImport, opts: Pick<ImportOptions,
     ...(synced?.folderName ? { folderName: synced.folderName } : {}),
     classification: synced?.classification ?? null,
     frames: uploadedFrames.length,
+    // The copy of the video this import kept, for the person to watch.
+    ...(compiled.manifest.localVideo ? { video: join(bundlePath, compiled.manifest.localVideo.file) } : {}),
     ...(frameUpload ? { framesAdded: frameUpload.added, framesTotal: frameUpload.total } : {}),
     warnings,
   };
@@ -1334,6 +1539,9 @@ export async function cmdContextImport(target: string, opts: ImportOptions): Pro
   process.stdout.write(
     `  → local bundle: ${join(bundlePath, AREC_CANONICAL_FILENAME)}  (run: clipy context read ${shellArg(bundlePath)})\n`,
   );
+  if (compiled.manifest.localVideo) {
+    process.stdout.write(`  → video to watch: ${join(bundlePath, compiled.manifest.localVideo.file)}\n`);
+  }
   if (warnings.length > 0) {
     process.stdout.write(
       `  → incomplete: ${warnings.map((w) => w.error).join("; ")}\n     to finish it: ${warnings[0].remediation}\n`,
@@ -1354,9 +1562,9 @@ export async function cmdContextImport(target: string, opts: ImportOptions): Pro
     process.stdout.write(
       `sufficiency: ${report.overallScore.toFixed(2)} · recommended profile ${report.recommendedProfile} · ${report.gaps.length} visual gap${report.gaps.length === 1 ? "" : "s"}\n`,
     );
-    if (report.recommendedProfile === "visual" && !opts.sync) {
+    if (report.recommendedProfile === "visual" && !opts.sync && uploadedFrames.length === 0) {
       process.stdout.write(
-        `note: this video leans on visuals at ${report.gaps.length} timestamps. Re-run with --sync to have the server classify it and pull the frames that matter.\n`,
+        `note: this video leans on visuals at ${report.gaps.length} timestamps and this bundle has no frames. Re-run with --frames to cut them on this machine.\n`,
       );
     }
   }

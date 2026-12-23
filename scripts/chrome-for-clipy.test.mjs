@@ -33,6 +33,7 @@ const {
   chromeStatus,
   windowsChromeCandidates,
   createTabStealGuard,
+  pidFromLsappinfo,
   trackAgentTabs,
 } = await import("../dist/chromeForClipy.js");
 const { parseNetstatListener, processExists, splitWindowsCommandLine } = await import("../dist/processProbe.js");
@@ -331,6 +332,20 @@ test("stop forgets a launch that never came up within the pending window", async
   writePendingState(home, port, new Date(Date.now() - 5 * 60_000).toISOString());
   assert.deepEqual(await stopChrome(home), { ok: true, stopped: false });
   assert.equal(readState(home), null);
+});
+
+test("frontmost app: its pid is read from what lsappinfo prints before and since macOS 27", () => {
+  assert.equal(pidFromLsappinfo('"pid"=71073\n'), 71073);
+  assert.equal(pidFromLsappinfo('[ NULL ]  [ NULL ]  \n    bundleID=[ NULL ] \n    pid = 71073 !cgsConnection !signalled type=[ NULL ]'), 71073);
+  assert.equal(pidFromLsappinfo('"pid"=[ NULL ]'), null);
+  assert.equal(pidFromLsappinfo(""), null);
+});
+
+test("frontmost app: this Mac's own lsappinfo is understood", () => {
+  if (process.platform !== "darwin") return;
+  const asn = spawnSync("lsappinfo", ["front"], { encoding: "utf8" }).stdout.trim();
+  if (!asn) return; // no window server, as on a CI machine
+  assert.ok(pidFromLsappinfo(spawnSync("lsappinfo", ["info", "-only", "pid", asn], { encoding: "utf8" }).stdout));
 });
 
 test("tab focus guard: undoes a steal after a new tab, back to the app Chrome displaced", () => {

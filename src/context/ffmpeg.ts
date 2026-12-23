@@ -77,8 +77,10 @@ export interface RunResult {
 }
 
 /** Always an argument array — never a shell string. Paths here are
- *  user-controlled and must not be re-parsed by anything. */
-export function runFf(bin: string, args: string[], timeoutMs: number): Promise<RunResult> {
+ *  user-controlled and must not be re-parsed by anything. `stdoutCap` is for
+ *  the one caller whose answer IS the output (the scene scan); everything else
+ *  keeps the small default. */
+export function runFf(bin: string, args: string[], timeoutMs: number, stdoutCap = STDERR_CAP): Promise<RunResult> {
   return new Promise((resolveRun, reject) => {
     const child = spawn(bin, args, { stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
@@ -90,7 +92,7 @@ export function runFf(bin: string, args: string[], timeoutMs: number): Promise<R
     }, timeoutMs);
 
     child.stdout.on("data", (d: Buffer) => {
-      if (stdout.length < STDERR_CAP) stdout += d.toString("utf8").slice(0, STDERR_CAP - stdout.length);
+      if (stdout.length < stdoutCap) stdout += d.toString("utf8").slice(0, stdoutCap - stdout.length);
     });
     child.stderr.on("data", (d: Buffer) => {
       if (stderr.length < STDERR_CAP) stderr += d.toString("utf8").slice(0, STDERR_CAP - stderr.length);

@@ -85,30 +85,37 @@ export interface Io {
   onInterrupt(onInterrupt: () => void): () => void;
   /** Whether stdin is a terminal. Absent means yes, so no warning about a closed stdin. */
   stdinIsTTY?: boolean;
-  /** A yes/no question on the terminal (Enter means yes). Absent when stdin or stderr is not a terminal. */
+  /** A yes/no question on the terminal (Enter means yes). Rejects when the prompt is interrupted. Absent when stdin or stderr is not a terminal. */
   confirm?(question: string): Promise<boolean>;
 }
 
 /** Signals that stop a recording (or cancel the work after it) instead of killing the CLI mid-capture. */
 export const STOP_SIGNALS: readonly NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
 
-/** Reads one answer from the terminal; Ctrl-C or a closed stdin counts as no. */
-function askTerminal(question: string): Promise<boolean> {
-  return new Promise((resolveAnswer) => {
-    const rl = createInterface({ input: process.stdin, output: process.stderr });
-    let settled = false;
-    const done = (yes: boolean) => {
-      if (settled) return;
-      settled = true;
-      rl.close();
-      resolveAnswer(yes);
-    };
+/** Reads one answer from the terminal. Ctrl-C or a closed stdin rejects, so the command stops. */
+export function askTerminal(
+  question: string,
+  input: NodeJS.ReadableStream = process.stdin,
+  output: NodeJS.WritableStream = process.stderr,
+  terminal?: boolean,
+): Promise<boolean> {
+  return new Promise((resolveAnswer, reject) => {
+    const rl = createInterface({ input, output, ...(terminal === undefined ? {} : { terminal }) });
+    let answered = false;
     rl.on("SIGINT", () => {
-      process.stderr.write("\n");
-      done(false);
+      output.write("\n");
+      rl.close();
     });
-    rl.on("close", () => done(false));
-    rl.question(question, (answer) => done(/^(y|yes)?$/i.test(answer.trim())));
+    // Closed without an answer (Ctrl-C or Ctrl-D) is not a "no": a "no" can
+    // let the command go on, and here the user asked it to stop.
+    rl.on("close", () => {
+      if (!answered) reject(new Error("Cancelled"));
+    });
+    rl.question(question, (answer) => {
+      answered = true;
+      rl.close();
+      resolveAnswer(/^(y|yes)?$/i.test(answer.trim()));
+    });
   });
 }
 
@@ -118,7 +125,7 @@ export function processIo(): Io {
     stdout: (t) => process.stdout.write(t),
     stderr: (t) => process.stderr.write(t),
     stdinIsTTY: process.stdin.isTTY === true,
-    ...(canAsk ? { confirm: askTerminal } : {}),
+    ...(canAsk ? { confirm: (question: string) => askTerminal(question) } : {}),
     waitForStop(maxMs) {
       return new Promise((resolveStop) => {
         const stdin = process.stdin;
@@ -336,7 +343,7 @@ export async function prepareLocalTake(
     force?: boolean;
     claimed?: boolean;
     inputs?: readonly string[];
-    /** The take can have speech to transcribe, so on-device transcription needs its engine. */
+    /** The take can have speech to transcribe, so on-device transcription needs its model and engine. */
     speech?: boolean;
     /** A finished file the take reads: speech is needed only when it has an audio track. */
     speechFile?: string;
@@ -349,39 +356,86 @@ export async function prepareLocalTake(
   if (!ffmpeg) {
     throw new Error("ffmpeg was not found. Install ffmpeg (or set CLIPY_FFMPEG to its path) and try again; clipy local status shows what is missing.");
   }
-  if (opts.speech) await ensureEngineForTake(config, env, { json: opts.json === true, ffmpeg, file: opts.speechFile });
+  if (opts.speech) await ensureSpeechForTake(config, env, { json: opts.json === true, ffmpeg, file: opts.speechFile });
   const dir = await claimOutDir(opts.out, env, { force: opts.force, claimed: opts.claimed, inputs: opts.inputs });
   return { dir, config, ffmpeg };
 }
 
 /**
- * On-device transcription with a downloaded model needs the speech engine:
- * asked for (or refused) here, before anything is recorded. Without the model
- * there is nothing to ask yet: the take records a transcript gap that says to
- * run clipy models download, as before.
+ * On-device transcription needs a downloaded model and the engine that runs
+ * it. Whatever is missing is asked for here, in one question, before anything
+ * is recorded. Without the model and without a yes (no terminal, --json, or a
+ * no at the prompt) the take goes ahead without a transcript and says so. With
+ * the model but no engine it stops: the user already chose to transcribe.
  */
-async function ensureEngineForTake(
+async function ensureSpeechForTake(
   config: LocalConfig,
   env: LocalEnv,
   opts: { json: boolean; ffmpeg: string; file?: string },
 ): Promise<void> {
   if (!env.speech || config.transcription.kind !== "local") return;
   const model = config.transcription.model;
+  const { json } = opts;
+  let modelInstalled: boolean;
   try {
-    if (!env.deps().modelStatus(model).installed) return;
+    modelInstalled = env.deps().modelStatus(model).installed;
   } catch {
     return;
   }
-  if (env.speech.status().installed) return;
+  // Nobody to ask: the finished take reports the missing transcript.
+  if (!modelInstalled && !env.assumeYes && (json || !env.io.confirm)) return;
+  if (modelInstalled && env.speech.status().installed) return;
   // A file with no audio track is never transcribed (the pipeline records the
   // gap), so it must not cost a download or a refusal. A probe that fails
   // leaves the question to the take.
   if (opts.file && !(await hasAudioStream(opts.ffmpeg, opts.file).catch(() => true))) return;
-  const json = opts.json;
+  let assumeYes = env.assumeYes;
+  if (!modelInstalled) {
+    if (!assumeYes && !(await env.io.confirm!(speechModelPrompt(model, env)))) {
+      env.io.stderr(`Continuing without a transcript. ${missingModelFix(model)}\n`);
+      return;
+    }
+    await downloadSpeechModel(model, json, env);
+    // The question covered both downloads.
+    assumeYes = true;
+  }
   const controller = new AbortController();
   const dispose = env.io.onInterrupt(() => controller.abort(new Error("Cancelled")));
   try {
-    await ensureSpeechEngine(env.speech, env.io, { json, assumeYes: env.assumeYes, signal: controller.signal });
+    await ensureSpeechEngine(env.speech, env.io, { json, assumeYes, signal: controller.signal });
+  } finally {
+    dispose();
+  }
+}
+
+function speechModelPrompt(model: LocalModel, env: LocalEnv): string {
+  const engine = env.speech?.status().installed ? "" : ` and the engine that runs it (${SPEECH_ENGINE_SIZE})`;
+  return (
+    `A transcript needs the ${model} speech model (${mb(env.deps().modelInfo(model).sizeBytes)})${engine}. ` +
+    `It is a one-time download, and the audio stays on this machine. Download now? [Y/n] `
+  );
+}
+
+function missingModelFix(model: LocalModel): string {
+  return `To get one, run clipy models download ${model}.`;
+}
+
+/** Downloads a speech model with progress on stderr. Ctrl-C or SIGTERM aborts it and removes the partial files. */
+async function downloadSpeechModel(model: LocalModel, json: boolean, env: LocalEnv): Promise<string> {
+  let last = -1;
+  const controller = new AbortController();
+  const dispose = env.io.onInterrupt(() => controller.abort(new Error("Download cancelled")));
+  try {
+    return await env.deps().downloadModel(model, {
+      signal: controller.signal,
+      onProgress: (fraction) => {
+        const pct = Math.floor(fraction * 100);
+        if (pct >= last + 5 || (pct === 100 && last !== 100)) {
+          last = pct;
+          if (!json) env.io.stderr(`Downloading ${model}: ${pct}%\n`);
+        }
+      },
+    });
   } finally {
     dispose();
   }
@@ -1014,25 +1068,7 @@ export async function cmdModels(positionals: readonly string[], json: boolean, e
       return 0;
     }
     const { model } = parsed;
-    let last = -1;
-    // Ctrl-C or SIGTERM aborts the download, and the partial files are removed.
-    const controller = new AbortController();
-    const dispose = io.onInterrupt(() => controller.abort(new Error("Download cancelled")));
-    let dir: string;
-    try {
-      dir = await deps.downloadModel(model, {
-        signal: controller.signal,
-        onProgress: (fraction) => {
-          const pct = Math.floor(fraction * 100);
-          if (pct >= last + 5 || pct === 100) {
-            last = pct;
-            if (!json) io.stderr(`Downloading ${model}: ${pct}%\n`);
-          }
-        },
-      });
-    } finally {
-      dispose();
-    }
+    const dir = await downloadSpeechModel(model, json, env);
     const speechEngine = await offerSpeechEngine(json, env);
     if (json) io.stdout(`${JSON.stringify({ ok: true, model, dir, ...(speechEngine ? { speechEngine } : {}) })}\n`);
     else io.stdout(`${dir}\n`);

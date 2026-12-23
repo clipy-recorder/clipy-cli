@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { PassThrough } from "node:stream";
 import { before, describe, it } from "node:test";
 import { cliRoot, fakeTranscribe, makeVideo, tempDir } from "./local-test-helpers.mjs";
 
@@ -70,11 +71,18 @@ function captureIo({ answer } = {}) {
 }
 
 function fakeDeps({ transcription = { kind: "local", model: "english-fast" }, modelInstalled = true, transcribe } = {}) {
+  const state = { modelInstalled };
+  const downloads = [];
   return {
     transcribe: transcribe ?? fakeTranscribe().transcribe,
-    downloadModel: async (model) => `/models/${model}`,
-    modelStatus: (model) => ({ installed: modelInstalled, dir: `/models/${model}` }),
-    modelInfo: (model) => ({ label: model, sizeBytes: 1 }),
+    downloads,
+    downloadModel: async (model, options) => {
+      downloads.push({ model, signal: options?.signal });
+      state.modelInstalled = true;
+      return `/models/${model}`;
+    },
+    modelStatus: (model) => ({ installed: state.modelInstalled, dir: `/models/${model}` }),
+    modelInfo: (model) => ({ label: model, sizeBytes: 104_000_000 }),
     checkCapture: async () => ({ ok: true, ffmpeg: "ffmpeg", problems: [], hints: [] }),
     listSources: async () => [],
     startCapture: async () => {
@@ -100,6 +108,28 @@ before(() => {
 });
 
 // ---- consent -------------------------------------------------------------------
+
+describe("the terminal prompt", () => {
+  const answer = async (keys, { end = false } = {}) => {
+    const input = new PassThrough();
+    const pending = local.askTerminal("Download now? [Y/n] ", input, new PassThrough(), true);
+    if (end) input.end();
+    else input.write(keys);
+    return pending;
+  };
+
+  it("takes Enter and y as yes, and anything else as no", async () => {
+    assert.equal(await answer("\r"), true);
+    assert.equal(await answer("y\r"), true);
+    assert.equal(await answer("n\r"), false);
+  });
+
+  it("Ctrl-C, Ctrl-D and a closed stdin cancel instead of answering no", async () => {
+    await assert.rejects(answer("\x03"), /^Error: Cancelled$/);
+    await assert.rejects(answer("\x04"), /^Error: Cancelled$/);
+    await assert.rejects(answer("", { end: true }), /^Error: Cancelled$/);
+  });
+});
 
 describe("ensureSpeechEngine", () => {
   it("already installed: no prompt, no download, no output", async () => {
@@ -215,10 +245,80 @@ describe("a local take settles the engine first", () => {
     assert.equal(speech.calls.install, 0);
   });
 
+  it("no model yet: one question covers the model and the engine, then the take is transcribed", async () => {
+    const speech = fakeSpeech();
+    const fake = fakeTranscribe();
+    const deps = fakeDeps({ modelInstalled: false, transcribe: fake.transcribe });
+    const t = makeEnv({ speech, answer: true, deps });
+    const out = join(tempDir("clipy-speech-take-"), "take");
+    const result = await local.runLocalTake({ videoPath: video, out, origin: { kind: "import", fileName: "v.mp4" }, json: false }, t.env);
+    assert.equal(t.io.asked.length, 1);
+    assert.match(t.io.asked[0], /english-fast speech model \(104 MB\) and the engine that runs it \(about 35 MB\)/);
+    assert.match(t.io.asked[0], /\[Y\/n\] $/);
+    assert.deepEqual(deps.downloads.map((d) => d.model), ["english-fast"]);
+    assert.ok(deps.downloads[0].signal instanceof AbortSignal, "Ctrl-C can cancel the download");
+    assert.equal(speech.calls.install, 1);
+    assert.equal(result.transcriptSegments, 2);
+  });
+
+  it("no model yet, engine present: the question names only the model", async () => {
+    const speech = fakeSpeech({ installed: true });
+    const deps = fakeDeps({ modelInstalled: false });
+    const t = makeEnv({ speech, answer: true, deps });
+    await local.runLocalTake({ videoPath: video, out: join(tempDir("clipy-speech-take-"), "take"), origin: { kind: "import", fileName: "v.mp4" }, json: false }, t.env);
+    assert.doesNotMatch(t.io.asked[0], /engine/);
+    assert.equal(deps.downloads.length, 1);
+    assert.equal(speech.calls.install, 0);
+  });
+
+  it("no model yet, answered no: the take goes ahead and says how to get a transcript", async () => {
+    const speech = fakeSpeech();
+    const deps = fakeDeps({ modelInstalled: false });
+    const t = makeEnv({ speech, answer: false, deps });
+    const out = join(tempDir("clipy-speech-take-"), "take");
+    await local.runLocalTake({ videoPath: video, out, origin: { kind: "import", fileName: "v.mp4" }, json: false }, t.env);
+    assert.match(t.io.err, /Continuing without a transcript\. To get one, run clipy models download english-fast\./);
+    assert.equal(deps.downloads.length, 0);
+    assert.equal(speech.calls.install, 0);
+    assert.ok(existsSync(join(out, "recording.arec")));
+  });
+
+  it("no model yet, Ctrl-C at the question: the take stops before anything is made", async () => {
+    const speech = fakeSpeech();
+    const deps = fakeDeps({ modelInstalled: false });
+    const t = makeEnv({ speech, answer: true, deps });
+    t.env.io.confirm = async () => {
+      throw new Error("Cancelled");
+    };
+    const out = join(tempDir("clipy-speech-take-"), "take");
+    await assert.rejects(local.prepareLocalTake({ out, speech: true }, t.env), /^Error: Cancelled$/);
+    assert.equal(existsSync(out), false);
+    assert.equal(deps.downloads.length, 0);
+    assert.equal(speech.calls.install, 0);
+  });
+
+  it("no model yet with --yes: downloads both without asking, even with --json", async () => {
+    const speech = fakeSpeech();
+    const deps = fakeDeps({ modelInstalled: false });
+    const t = makeEnv({ speech, deps, assumeYes: true });
+    await local.runLocalTake({ videoPath: video, out: join(tempDir("clipy-speech-take-"), "take"), origin: { kind: "import", fileName: "v.mp4" }, json: true }, t.env);
+    assert.equal(deps.downloads.length, 1);
+    assert.equal(speech.calls.install, 1);
+  });
+
+  it("no model yet: a file with no audio track costs no question and no download", async () => {
+    const silent = makeVideo(tempDir("clipy-speech-silent-"), 2, "silent.mp4", { audio: false });
+    const deps = fakeDeps({ modelInstalled: false });
+    const t = makeEnv({ speech: fakeSpeech(), answer: true, deps });
+    await local.runLocalTake({ videoPath: silent, out: join(tempDir("clipy-speech-take-"), "take"), origin: { kind: "import", fileName: "silent.mp4" }, json: false }, t.env);
+    assert.deepEqual(t.io.asked, []);
+    assert.equal(deps.downloads.length, 0);
+  });
+
   it("does not ask when the engine is not needed", async () => {
     const cases = [
       { why: "a supplied transcript", deps: fakeDeps(), req: { transcript: { segments: [{ startMs: 0, endMs: 1000, text: "hi" }], label: "supplied" } } },
-      { why: "the model is not downloaded", deps: fakeDeps({ modelInstalled: false }), req: {} },
+      { why: "the model is not downloaded and there is nobody to ask", deps: fakeDeps({ modelInstalled: false }), req: {} },
       { why: "a transcription key", deps: fakeDeps({ transcription: { kind: "deepgram", apiKey: "k" } }), req: {} },
       { why: "transcription off", deps: fakeDeps({ transcription: { kind: "none" } }), req: {} },
       { why: "a session's folder claimed at start", deps: fakeDeps(), req: { outClaimed: true } },
