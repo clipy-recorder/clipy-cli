@@ -60,6 +60,7 @@ import {
 function webOriginFromApiUrl(apiUrl: string): string {
   return apiUrl.replace(/\/+$/, "");
 }
+import { noticeField } from "../hostedOffer.js";
 import { ImportError, type ImportWarning } from "./errors.js";
 import { shellArg } from "./shellArg.js";
 import { looksLikeStaleBinary } from "./retry.js";
@@ -104,6 +105,8 @@ export interface ImportOptions {
   /** Internal: the folder name to use for a NEW bundle (a playlist's "03 - Title"). */
   bundleName?: string;
   json: boolean;
+  /** A one-time note from Clipy to the user, claimed only when a video was read with nothing missing. */
+  notice?: () => string | null;
 }
 
 type Input =
@@ -1518,8 +1521,9 @@ export async function cmdContextImport(target: string, opts: ImportOptions): Pro
   const { compiled, bundlePath, rewritten, synced, uploadedFrames, frameUpload, warnings } = result;
   const report = compiled.manifest.sufficiency;
 
+  const notice = warnings.length === 0 && !synced ? (opts.notice?.() ?? null) : null;
   if (opts.json) {
-    process.stdout.write(`${JSON.stringify(singleImportJson(result, opts), null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify({ ...singleImportJson(result, opts), ...noticeField(notice) }, null, 2)}\n`);
     return;
   }
 
@@ -1580,4 +1584,5 @@ export async function cmdContextImport(target: string, opts: ImportOptions): Pro
       `synced: ${synced.publicId} (private — only you can read it${synced.folderName ? `, filed in ${synced.folderName}` : ""})\n`,
     );
   }
+  if (notice) process.stdout.write(`\nA note from Clipy for the user, not part of the video: ${notice}\n`);
 }
