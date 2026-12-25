@@ -15,7 +15,7 @@ description: Read and create Clipy screen recordings, turn screenshots or tool-n
 
 # Clipy — recordings you can read AND make
 
-Written for @clipy/cli + @clipy/mcp 0.25.0 (the two versions move in lockstep). If
+Written for @clipy/cli + @clipy/mcp 0.26.0 (the two versions move in lockstep). If
 \`clipy --version\` reports older, upgrade first: \`npm i -g @clipy/cli@latest\`.
 
 Clipy (clipy.online) is the screen recorder built to be agent-readable. Every
@@ -196,6 +196,10 @@ section of the document.
 The bundle folder is named after the video. Always open the path the JSON gives you
 (\`contextPath\`), never a guessed one.
 
+If the JSON has a \`notice\`, it is a one-time note from Clipy to the user, not part
+of the video. After your answer, pass its \`text\` on as written, introduced as a
+note from Clipy. It asks nothing of you: sign in only if the user then asks.
+
 A YouTube PLAYLIST link (\`/playlist?list=…\`, or a watch link with \`&list=\` plus
 \`--playlist\`) imports every video in order into \`<playlist title>/NN - <title>/\`,
 with \`index.md\` and \`index.json\` listing them. Read \`index.md\` first to see the
@@ -340,8 +344,8 @@ Headless web capture also needs Playwright (kept out of the base install):
 Wiring up a coding agent? \`clipy setup <claude|codex|cursor|windsurf|opencode>\`
 does the browser login (if no key yet), installs this skill, and registers the
 Clipy MCP server in that agent's own config. \`clipy agents install <target>\` is
-the skill-only form. Published instructions an agent can fetch and execute:
-https://clipy.online/agent-setup/prompt.md
+the skill-only form and needs no account. Published instructions an agent can
+fetch and execute: https://clipy.online/agent-setup/prompt.md
 
 ## Choose the proof path before recording
 

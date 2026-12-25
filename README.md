@@ -77,6 +77,9 @@ A YouTube or Loom link gets its frames on your machine too, with no account: the
 downloads a copy of the video (720p at most), finds where the picture changes and where the
 speaker points at the screen, and saves a frame of each. The video stays in the folder, with
 its sound, so you can watch it too.
+The first video you import without an account comes with one note about hosted Clipy
+(`notice` with `--json`, so your agent can pass it on). It shows once and is never written
+into the video's files.
 Add `--sync` (needs a Clipy account) and Clipy's server classifies the video and picks the
 moments worth a frame (extracted locally with `ffmpeg`). With `--sync`, the transcript, the
 AREC document and the selected frames, never the video itself, are saved to your private
@@ -119,8 +122,10 @@ clipy login
 `clipy login` opens your browser to approve this device — like `gh auth login` — and
 stores the key in `~/.config/clipy/config.json` (mode 0600). No copy-pasting a key.
 
-`clipy agents install <claude|codex|cursor|windsurf|opencode>` is the skill-file-only form, for when you
-deliberately don't want the MCP registration.
+`clipy agents install <claude|codex|cursor|windsurf|opencode>` is the skill-file-only form, with no
+account needed and no MCP registration. In a terminal it then offers hosted Clipy (share links anyone
+can watch and search across all your recordings, with a 7-day free trial, no card needed). Press Enter
+to skip it, and sign in whenever you like with `clipy login`.
 
 **Prefer to paste a key you minted yourself?** Create one at
 **https://clipy.online/settings/api-keys** (it looks like `clipy_sk_live_…`) and store it

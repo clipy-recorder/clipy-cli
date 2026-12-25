@@ -86,6 +86,18 @@ import {
   stopExtensionRecording,
 } from "./chromeExtensionCapture.js";
 import { browserLogin, LOGIN_SCOPES, shouldUseManualLogin, type BrowserLoginResult } from "./browserLogin.js";
+import {
+  askLine,
+  claimVideoNotice,
+  HOSTED_OFFER,
+  HOSTED_OFFER_QUESTION,
+  isAutomatedRun,
+  LOGIN_LATER_COMMAND,
+  noticeField,
+  OFFER_TIMEOUT_MS,
+  openKeyboard,
+  saidYes,
+} from "./hostedOffer.js";
 import { openUrl } from "./openUrl.js";
 import { cmdContextImport } from "./context/importCmd.js";
 import { parseFrameAt } from "./context/frameAt.js";
@@ -253,11 +265,17 @@ async function localMode(): Promise<{ mod: LocalModule; env: LocalEnv }> {
  * AREC path last on stdout, or one JSON object with --json. Returns false (and
  * sets the exit code) on failure, so the caller's own cleanup still runs.
  */
-async function finishLocalTake(req: LocalTakeRequest, extra: Record<string, unknown> = {}): Promise<boolean> {
+async function finishLocalTake(
+  req: LocalTakeRequest,
+  extra: Record<string, unknown> = {},
+  /** --json only: without it the result already says how to get a share link. */
+  notice?: () => string | null,
+): Promise<boolean> {
   const { mod, env } = await localMode();
   try {
     const result = await mod.runLocalTake(req, env);
-    mod.printLocalResult(result, req.json, env.io, extra);
+    const note = req.json && result.warnings.length === 0 ? (notice?.() ?? null) : null;
+    mod.printLocalResult(result, req.json, env.io, { ...extra, ...noticeField(note) });
     return true;
   } catch (error) {
     // A LocalTakeError says where the capture was kept; it is never deleted.
@@ -1050,9 +1068,9 @@ ${c.bold("AGENTS")}
                                     Clipy marketplace (--no-plugins skips them).
                                     ${c.dim("Published instructions: clipy.online/agent-setup/prompt.md")}
   agents install <claude|codex|cursor|windsurf|opencode>
-                                    Skill only — no MCP, no login prompt beyond the
-                                    first-run one. Use ${c.bold("setup")} unless you deliberately
-                                    want just the skill file
+                                    Skill only: no account, no MCP. In a terminal it
+                                    then offers hosted Clipy, which you can skip.
+                                    Use ${c.bold("setup")} for the skill, MCP and sign-in
   agents status | uninstall <t>     Show / remove installed skills
   browser <open|snapshot|click|fill|...|finish|mcp>
                                     Your agent uses a website in Chrome for Clipy, in
@@ -1152,22 +1170,30 @@ async function cmdLogin(
   );
 }
 
-/** Browser-approve flow (the default): open clipy.online, approve, store. */
-async function loginWithBrowser(ctx: Ctx, manual: boolean, scopes?: string[]): Promise<void> {
+/** The approval itself. Throws when it does not finish; the caller decides what that means. */
+function approveInBrowser(
+  ctx: Ctx,
+  manual: boolean,
+  scopes?: string[],
+  ask: (question: string) => Promise<string> = promptVisible,
+): Promise<BrowserLoginResult> {
   process.stderr.write(
     `${c.dim(manual ? "approve this device from a browser on any machine…" : "opening your browser to approve this device…")}\n`,
   );
+  return browserLogin({
+    apiUrl: ctx.apiUrl,
+    log: (m) => process.stderr.write(`${m}\n`),
+    manual,
+    scopes,
+    promptCode: manual ? () => ask("Paste the approval code shown in the browser: ") : undefined,
+  });
+}
+
+/** Browser-approve flow (the default): open clipy.online, approve, store. */
+async function loginWithBrowser(ctx: Ctx, manual: boolean, scopes?: string[]): Promise<void> {
   let result: BrowserLoginResult;
   try {
-    result = await browserLogin({
-      apiUrl: ctx.apiUrl,
-      log: (m) => process.stderr.write(`${m}\n`),
-      manual,
-      scopes,
-      promptCode: manual
-        ? () => promptVisible("Paste the approval code shown in the browser: ")
-        : undefined,
-    });
+    result = await approveInBrowser(ctx, manual, scopes);
   } catch (e) {
     die(
       `${(e as Error).message}\n` +
@@ -1200,7 +1226,7 @@ async function storeAndVerifyKey(
   ctx: Ctx,
   key: string,
   meta: { scopes?: string[]; email?: string },
-  opts: { storeFirst: boolean },
+  opts: { storeFirst: boolean; optional?: boolean },
 ): Promise<void> {
   const store = (): void => {
     const cfg = readConfig();
@@ -1212,7 +1238,19 @@ async function storeAndVerifyKey(
   if (opts.storeFirst) {
     store();
     try {
-      await apiJson({ ...ctx, apiKey: key }, "/api/v1/recordings?limit=1");
+      if (opts.optional) {
+        // apiJson exits the process on an HTTP error or a timeout; an optional
+        // sign-in must not.
+        const res = await api(
+          { ...ctx, apiKey: key },
+          "/api/v1/recordings?limit=1",
+          undefined,
+          AbortSignal.timeout(FETCH_TIMEOUT_MS / 2),
+        );
+        if (!res.ok) throw new Error(`Clipy API error ${res.status}`);
+      } else {
+        await apiJson({ ...ctx, apiKey: key }, "/api/v1/recordings?limit=1");
+      }
     } catch (e) {
       process.stderr.write(
         `${c.yellow("!")} key saved to ${configPath()}, but verifying it failed (${(e as Error).message}).\n` +
@@ -5541,7 +5579,7 @@ async function cmdRecordLocalDispatch(
  */
 async function cmdContextImportLocal(
   target: string,
-  opts: { transcriptPath?: string; out?: string; force?: boolean; title?: string; json: boolean },
+  opts: { transcriptPath?: string; out?: string; force?: boolean; title?: string; json: boolean; notice?: () => string | null },
 ): Promise<void> {
   const file = resolve(target);
   let transcript: LocalTakeRequest["transcript"] = null;
@@ -5567,6 +5605,7 @@ async function cmdContextImportLocal(
       json: opts.json,
     },
     { source: { kind: "local-file", fileName: basename(file) } },
+    opts.notice,
   );
 }
 
@@ -5579,7 +5618,7 @@ async function cmdContextImportLocal(
  */
 async function cmdContextImportX(
   target: string,
-  opts: { transcriptPath?: string; out?: string; force?: boolean; title?: string; json: boolean },
+  opts: { transcriptPath?: string; out?: string; force?: boolean; title?: string; json: boolean; notice?: () => string | null },
 ): Promise<void> {
   const say = (line: string) => {
     if (!opts.json) process.stderr.write(`${line}\n`);
@@ -5721,6 +5760,7 @@ async function cmdContextImportX(
           video: { index: choice.index, of: choice.of, fromQuoted: choice.fromQuoted, kind: choice.video.kind },
         },
       },
+      opts.notice,
     );
   } catch (e) {
     if (claimed && !takeStarted) await releaseLocalOut(claimed);
@@ -9203,6 +9243,56 @@ function failSetup(
   die(`${error}\n${remediation}`, exitCode);
 }
 
+/**
+ * After the skill is installed: offer hosted Clipy to a person at a terminal,
+ * or print one line on how to sign in later. Never fails the install.
+ */
+async function offerHostedClipy(ctx: Ctx): Promise<void> {
+  const later = `sign in with ${c.bold(LOGIN_LATER_COMMAND)}`;
+  const keyboard = process.stdout.isTTY && !isAutomatedRun(process.env) ? openKeyboard() : null;
+  if (!keyboard) {
+    process.stdout.write(`Setup is complete, no account needed. To try hosted Clipy later, ${later}\n`);
+    return;
+  }
+
+  process.stdout.write(`\n${c.green("✓")} Setup is complete, no account needed.\n\n${HOSTED_OFFER}\n`);
+  if (!saidYes(await askLine(HOSTED_OFFER_QUESTION, keyboard.input, { timeoutMs: OFFER_TIMEOUT_MS }))) {
+    keyboard.close();
+    process.stdout.write(`You're all set. To try it later, ${later}\n`);
+    return;
+  }
+
+  const notSignedIn = (reason: string): void => {
+    process.stdout.write(
+      `${c.yellow("!")} You're not signed in (${reason}). The skill is installed and works without it.\n` +
+        `  To try again, ${later}\n`,
+    );
+  };
+  // Ctrl-C from here on cancels the sign-in, not the finished setup.
+  const onInterrupt = (): void => {
+    process.stdout.write("\n");
+    notSignedIn("cancelled");
+    process.exit(0);
+  };
+  process.prependOnceListener("SIGINT", onInterrupt);
+  try {
+    const result = await approveInBrowser(ctx, shouldUseManualLogin(), undefined, (question) =>
+      askLine(question, keyboard.input),
+    );
+    await storeAndVerifyKey(
+      ctx,
+      result.apiKey,
+      { scopes: result.scopes, email: result.email },
+      { storeFirst: true, optional: true },
+    );
+  } catch (e) {
+    notSignedIn((e as Error).message);
+  } finally {
+    process.removeListener("SIGINT", onInterrupt);
+    keyboard.close();
+  }
+}
+
 async function cmdAgents(
   ctx: Ctx,
   sub: string | undefined,
@@ -9239,16 +9329,6 @@ async function cmdAgents(
   }
   const path = skillPathFor(target);
   if (sub === "install") {
-    // First-run onboarding: with no API key configured, sign in first so the
-    // installed skill can actually read + make recordings. Interactive
-    // terminals only — without a TTY (CI) set CLIPY_API_KEY instead. SSH and
-    // display-less Linux auto-route to the copy-code flow. An already-
-    // configured key is left untouched. loginWithBrowser die()s (with the
-    // paste fallback) if it fails.
-    if (!ctx.apiKey && process.stdout.isTTY && !json) {
-      process.stdout.write(`${c.dim("No Clipy API key found — signing you in first…")}\n`);
-      await loginWithBrowser(ctx, shouldUseManualLogin());
-    }
     writeSkillFile(path);
     if (json) {
       printJson({ installed: true, target, path });
@@ -9258,6 +9338,7 @@ async function cmdAgents(
     process.stdout.write(
       `${c.dim("It teaches the agent to read Clipy links and create proof with clipy proof / record / session.")}\n`,
     );
+    if (!ctx.apiKey) await offerHostedClipy(ctx);
     return;
   }
   if (sub === "uninstall") {
@@ -9404,7 +9485,7 @@ function cmdGuide(json: boolean): void {
       cmdDoc(
         "context import",
         "clipy context import <youtube-url|youtube-playlist-url|loom-url|x-post-url|local-file> [--transcript <f>] [--output <dir>] [--language <code>] [--title <t>] [--tag <t>]… [--folder <name>] [--sync] [--frames] [--max-frames <n>] [--no-frames] [--no-keep-video] [--frame-at <t,…>] [--playlist] [--limit <n>] [--force] [--json]",
-        "Compile ANY video into a local Clipy context bundle — a directory holding recording.arec (the canonical agent-facing Markdown document), a byte-identical recording.md compatibility copy, manifest.json (provenance, versions, sufficiency report) and transcript.json. YouTube URLs resolve on YOUR machine via a Clipy-managed yt-dlp (auto-installed into ~/.clipy/bin on first use, with a disclosure); creator captions are preferred over auto-captions. Without --sync the import also looks at the video on this machine, with no account: for a single video up to an hour long it downloads a copy (720p at most, with its sound, kept in the bundle as video.mp4 so the person can watch it and so more frames can be cut later without downloading again; --no-keep-video deletes it once the frames are cut; --json names it as `video`), scans it with ffmpeg for the moments where the picture changes, adds the moments where the speaker points at the screen, and writes a frame of each into frames/ with the reason beside it (4 frames plus one for each minute, up to 24; --max-frames <n> sets the number, 1 to 60, and is refused with --sync). A longer video, and the videos of a playlist, stay transcript-only unless --frames is passed; --no-frames never downloads the video. A download or ffmpeg failure costs the frames, not the import: exit 0, a warnings entry, and an Incomplete section in recording.arec with the command that adds them. Loom share links (loom.com/share/<32-hex-id>) use Loom's own published transcript over plain HTTPS — no yt-dlp is needed and none is installed, so `clipy doctor`'s yt-dlp check does not gate a Loom import; roughly one Loom in six has no transcript recorded and fails with `no_captions` rather than emitting an empty bundle, and Loom's transcript is machine-generated so it is recorded as auto_captions. X posts (x.com or twitter.com /<user>/status/<id>, t.co short links, and /video/<n> for one of several videos) are read from X's public embed service with no account or login, their video is downloaded to a temp folder and run through the same on-device pipeline as `context import <file> --local` (transcribed here unless --transcript is given, moments picked, a frame of each saved), and the result is the local folder shape {arec, dir, video, frames, source:{kind:'x', url, postId, author, video}}; --sync, --language, --tag, --folder and --no-frames are refused for X (code invalid_args, exit 2); for X, --out/--output names the take folder itself (empty, or --force); codes no_video (photos or text only), source_private (protected, deleted, age-restricted) and x_unreachable. Local files need --transcript <.vtt|.srt|Clipy transcript JSON> and are probed with ffprobe. A deterministic classifier scores how well the transcript stands alone and lists the timestamps where it is blind; those timestamps are where the import looks first when it picks frames. Reruns over the same source are idempotent. --sync additionally uploads the DERIVED bundle (never source media) to your private library. The bundle folder is named after the video's title (sanitized; a rerun finds an existing bundle for the same source by its manifest, including older clipy-context-<hash> folders); always read the path from bundlePath/contextPath rather than guessing it. --frame-at <times> cuts frames at the times you name (seconds or clock times, comma-separated or repeated), on top of the frames the import picks itself without --sync and merged with the server's picks with --sync (a synced document holds at most 12 frames: your times are kept first, the server's picks fill the rest, and more than 12 times with --sync fails with invalid_option); a time past the end fails with invalid_option before anything is written. A YouTube playlist URL (/playlist?list=…, or a watch link with &list= plus --playlist) imports every video in order into <output>/<playlist title>/NN - <video title>/ and writes index.md and index.json listing the videos with title, upload date, length, status and links; one video failing (no_captions, private) does not stop the rest, a failure that would hit every later video (sign-in wall, rate limit that does not clear, sync auth or quota) stops the run early, and re-running the same command skips finished videos (--force re-imports them). --limit <n> imports only the first n. With --sync, playlist videos are filed in a library folder named after the playlist unless --folder is given. Playlist --json: {ok, playlist, playlistDir, indexPath, indexJsonPath, total, imported, skipped, failed, notAttempted, unavailable, stoppedEarly?, rerunCommand?, entries[{position, id, title, url, status, bundlePath, contextPath, synced, publicId, error}]}; exit 0 when at least one video was imported or already done. --transcript, --title and --frame-at name one video and are refused on a playlist.",
+        "Compile ANY video into a local Clipy context bundle — a directory holding recording.arec (the canonical agent-facing Markdown document), a byte-identical recording.md compatibility copy, manifest.json (provenance, versions, sufficiency report) and transcript.json. YouTube URLs resolve on YOUR machine via a Clipy-managed yt-dlp (auto-installed into ~/.clipy/bin on first use, with a disclosure); creator captions are preferred over auto-captions. Without --sync the import also looks at the video on this machine, with no account: for a single video up to an hour long it downloads a copy (720p at most, with its sound, kept in the bundle as video.mp4 so the person can watch it and so more frames can be cut later without downloading again; --no-keep-video deletes it once the frames are cut; --json names it as `video`), scans it with ffmpeg for the moments where the picture changes, adds the moments where the speaker points at the screen, and writes a frame of each into frames/ with the reason beside it (4 frames plus one for each minute, up to 24; --max-frames <n> sets the number, 1 to 60, and is refused with --sync). A longer video, and the videos of a playlist, stay transcript-only unless --frames is passed; --no-frames never downloads the video. With no key configured, the first video imported on this machine with nothing missing also carries `notice` ({from:'Clipy', for:'user', text}): one note about hosted Clipy for the person, never part of the video, never in Claude Code, Gemini CLI or CI. A download or ffmpeg failure costs the frames, not the import: exit 0, a warnings entry, and an Incomplete section in recording.arec with the command that adds them. Loom share links (loom.com/share/<32-hex-id>) use Loom's own published transcript over plain HTTPS — no yt-dlp is needed and none is installed, so `clipy doctor`'s yt-dlp check does not gate a Loom import; roughly one Loom in six has no transcript recorded and fails with `no_captions` rather than emitting an empty bundle, and Loom's transcript is machine-generated so it is recorded as auto_captions. X posts (x.com or twitter.com /<user>/status/<id>, t.co short links, and /video/<n> for one of several videos) are read from X's public embed service with no account or login, their video is downloaded to a temp folder and run through the same on-device pipeline as `context import <file> --local` (transcribed here unless --transcript is given, moments picked, a frame of each saved), and the result is the local folder shape {arec, dir, video, frames, source:{kind:'x', url, postId, author, video}}; --sync, --language, --tag, --folder and --no-frames are refused for X (code invalid_args, exit 2); for X, --out/--output names the take folder itself (empty, or --force); codes no_video (photos or text only), source_private (protected, deleted, age-restricted) and x_unreachable. Local files need --transcript <.vtt|.srt|Clipy transcript JSON> and are probed with ffprobe. A deterministic classifier scores how well the transcript stands alone and lists the timestamps where it is blind; those timestamps are where the import looks first when it picks frames. Reruns over the same source are idempotent. --sync additionally uploads the DERIVED bundle (never source media) to your private library. The bundle folder is named after the video's title (sanitized; a rerun finds an existing bundle for the same source by its manifest, including older clipy-context-<hash> folders); always read the path from bundlePath/contextPath rather than guessing it. --frame-at <times> cuts frames at the times you name (seconds or clock times, comma-separated or repeated), on top of the frames the import picks itself without --sync and merged with the server's picks with --sync (a synced document holds at most 12 frames: your times are kept first, the server's picks fill the rest, and more than 12 times with --sync fails with invalid_option); a time past the end fails with invalid_option before anything is written. A YouTube playlist URL (/playlist?list=…, or a watch link with &list= plus --playlist) imports every video in order into <output>/<playlist title>/NN - <video title>/ and writes index.md and index.json listing the videos with title, upload date, length, status and links; one video failing (no_captions, private) does not stop the rest, a failure that would hit every later video (sign-in wall, rate limit that does not clear, sync auth or quota) stops the run early, and re-running the same command skips finished videos (--force re-imports them). --limit <n> imports only the first n. With --sync, playlist videos are filed in a library folder named after the playlist unless --folder is given. Playlist --json: {ok, playlist, playlistDir, indexPath, indexJsonPath, total, imported, skipped, failed, notAttempted, unavailable, stoppedEarly?, rerunCommand?, entries[{position, id, title, url, status, bundlePath, contextPath, synced, publicId, error}]}; exit 0 when at least one video was imported or already done. --transcript, --title and --frame-at name one video and are refused on a playlist.",
         ["--transcript", "--output", "--language", "--title", "--tag", "--folder", "--sync", "--frames", "--max-frames", "--no-frames", "--no-keep-video", "--frame-at", "--playlist", "--limit", "--force", "--json"],
       ),
       cmdDoc("context read", "clipy context read <bundle-path|recording.arec> [--wait [--timeout <sec>]]", "Print a local bundle's recording.arec to stdout: plain, unpaged, uncoloured, for an agent to read directly. --wait is for a take still being processed (for example a path the Mac app's talk key just pasted): while the document's Status line says Preparing or another unfinished stage, it re-reads the same file every half second until the status is Complete, Partial or Failed or --timeout seconds pass (default 300), then prints it; on timeout it prints the document as it stands with a note on stderr. A document with no Status line is printed at once. It opens with a self-describing header (source, duration, classification, sufficiency) before the [MM:SS] transcript sections, so the first screen tells you what the document is and where it is blind. For a SYNCED document read it over MCP instead: get_context_document for metadata+classification without the transcript, then read_context_document with startMs/endMs for just the span you need."),
@@ -9465,7 +9546,7 @@ function cmdGuide(json: boolean): void {
         "Wire Clipy into one coding agent in a single command: sign in if needed, install the bundled skill, and register the MCP server in that agent's own config (`claude`/`codex` through their own `mcp add`; `cursor`/`windsurf`/`opencode` by merging their JSON config, never replacing other servers). Omit the agent to auto-detect from the environment — ambiguous or unknown exits 2 rather than guessing. Re-running is safe. Successful --json output is {ok:true, target, skill:{installed,path}, mcp:{method,path,changed,alreadyPresent}, authenticated:true, restartRequired:true}. Failures use {ok:false,code,error,remediation,partial}; partial.mcp.method 'manual' means the caller must run partial.mcp.command or paste partial.mcp.snippet before setup is complete. The MCP server is read at agent startup, so the calling session will not see the tools until it restarts. --with-browser additionally provisions Chrome for Clipy, the agent-owned automation browser (see chrome): on macOS it installs the launcher app once, then it starts the instance. Its outcome is reported under a `browser` key ({ok, chrome:{appInstalled, appPath?, running, error?}}) and a browser failure never fails core setup. For claude, setup also adds the Clipy plugin marketplace (clipy-recorder/clipy) and installs its plugins at user scope (/record: record the screen and hand the AREC to Claude; /watch: watch a video; clipy-record: a Record button above the prompt) through Claude Code's own `claude plugin` commands; --no-plugins skips this. Its outcome is reported under a `plugins` key ({ok, marketplace:{added,error?}, plugins:[{name,installed,alreadyInstalled,error?}], command?}), `command` being what to run by hand, and a plugin failure never fails core setup.",
         ["--with-browser", "--no-plugins", "--json"],
       ),
-      cmdDoc("agents", "clipy agents <status|install|uninstall> <claude|codex|cursor|windsurf|opencode>", "Skill file only — does NOT register MCP. `clipy setup` is the one-command form; install triggers a browser login first when no key is configured (interactive terminals only)"),
+      cmdDoc("agents", "clipy agents <status|install|uninstall> <claude|codex|cursor|windsurf|opencode>", "Skill file only — does NOT register MCP. `clipy setup` is the one-command form; install needs no account; with no key configured, a person at a terminal is then offered an optional sign-in to hosted Clipy"),
       cmdDoc(
         "chrome",
         "clipy chrome <setup|start|stop|status|list|clean|install-app> [--instance <name>] [--port <n>] [--foreground] [--json]",
@@ -9989,6 +10070,7 @@ async function main(): Promise<void> {
           die("--sync uploads to your Clipy library; it does not go with --local", 2);
         }
         const localOut = ((values.out as string | undefined) ?? (values.output as string | undefined))?.trim() || undefined;
+        const videoNotice = ctx.apiKey ? undefined : () => claimVideoNotice(dirname(configPath()), process.env);
         if (isXUrl(rest[1]) && !existsSync(resolve(rest[1]))) {
           // An X post always becomes a local take (its video is downloaded and
           // transcribed here), so it behaves the same with or without --local.
@@ -10027,6 +10109,7 @@ async function main(): Promise<void> {
             force: Boolean(values.force),
             title: (values.title as string | undefined)?.trim() || undefined,
             json,
+            notice: videoNotice,
           });
           return;
         }
@@ -10057,6 +10140,7 @@ async function main(): Promise<void> {
             force: Boolean(values.force),
             title: (values.title as string | undefined)?.trim() || undefined,
             json,
+            notice: videoNotice,
           });
           return;
         }
@@ -10135,6 +10219,7 @@ async function main(): Promise<void> {
             ...(limit !== undefined ? { limit } : {}),
             force: Boolean(values.force),
             json,
+            notice: videoNotice,
           });
         } catch (e) {
           // With --json, a failure is still exactly one JSON object on stdout —
