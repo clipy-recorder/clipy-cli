@@ -32,6 +32,7 @@ import {
   type SpeakerSample,
   type SpeakerSegment,
 } from "./meetingCapture.js";
+import { listen, MeetingAnswers, type AnswerEngines } from "./meetingAnswers.js";
 
 export interface JoinMeetingOptions {
   url: string;
@@ -48,6 +49,8 @@ export interface JoinMeetingOptions {
   height: number;
   /** Where the MP4 and its sidecar are written. */
   outDir: string;
+  /** Answers questions in the meeting chat from what was said so far (--answer). */
+  answers?: AnswerEngines;
   log: (message: string) => void;
 }
 
@@ -65,6 +68,8 @@ export interface JoinMeetingResult {
   participants: string[];
   /** What the bot saw when it gave up without recording (lobby, refusal, error page). */
   screenshot: string | null;
+  /** With --answer: how many questions in the chat got an answer. */
+  questionsAnswered?: number;
   /** Set when the bot crashed: what went wrong. */
   error?: string;
   /**
@@ -106,6 +111,14 @@ export async function joinMeeting(opts: JoinMeetingOptions): Promise<JoinMeeting
   let error: string | undefined;
   let screenshot: string | null = null;
   let rawFile: string | undefined;
+  const questions = opts.answers ? new MeetingAnswers({ engines: opts.answers, samples, log: opts.log }) : null;
+  let stopListening: (() => void) | null = null;
+  // At once and never waited for: it must not hold up closing the recording.
+  const stopAnswering = () => {
+    questions?.stop();
+    stopListening?.();
+    stopListening = null;
+  };
   const output = join(opts.outDir, "meeting.mp4");
   let cleaningUp = false;
 
@@ -132,6 +145,7 @@ export async function joinMeeting(opts: JoinMeetingOptions): Promise<JoinMeeting
       };
       // ffmpeg gets SIGTERM so it closes the raw capture it is writing.
       kill(active?.pid, "SIGTERM", true);
+      stopAnswering();
       kill(chrome?.child.pid, "SIGKILL", true);
       kill(pulse?.pid, "SIGKILL", true);
       kill(display?.compositorPid, "SIGTERM", false);
@@ -144,6 +158,7 @@ export async function joinMeeting(opts: JoinMeetingOptions): Promise<JoinMeeting
   process.on("SIGTERM", onSignal);
 
   const stopRecording = async () => {
+    stopAnswering();
     if (speakerTimer) clearInterval(speakerTimer);
     speakerTimer = null;
     if (recorder && !finished) {
@@ -176,7 +191,7 @@ export async function joinMeeting(opts: JoinMeetingOptions): Promise<JoinMeeting
         url: opts.url,
         platform: opts.platform,
         name: botName,
-        consent: consentLine(opts.owner),
+        consent: consentLine(opts.owner, Boolean(questions)),
         maxMs: opts.maxMs,
         lobbyMs: opts.lobbyMs,
         aloneMs: opts.aloneMs,
@@ -191,7 +206,9 @@ export async function joinMeeting(opts: JoinMeetingOptions): Promise<JoinMeeting
           for (const name of data.names) if (typeof name === "string" && name.trim()) participants.add(name.trim());
         }
         if (type === "chat" && data.stop) opts.log("someone asked the bot to stop.");
+        if (type === "reply_failed") opts.log("a reply did not show up in the meeting chat.");
       },
+      ...(questions ? { questions } : {}),
       leaveRequested: stopSignals.requested,
       async startCapture() {
         // Read the speaker from the moment recording starts: ffmpeg takes a
@@ -217,6 +234,7 @@ export async function joinMeeting(opts: JoinMeetingOptions): Promise<JoinMeeting
           speakerTimer = null;
           throw e;
         }
+        if (questions) stopListening = listen(questions, activePulse.env);
         return { stop: stopRecording, failed: () => (recorder as MeetingRecorder | null)?.failure() ?? null };
       },
     });
@@ -323,6 +341,7 @@ export async function joinMeeting(opts: JoinMeetingOptions): Promise<JoinMeeting
     speakers,
     participants: [...participants],
     screenshot,
+    ...(questions ? { questionsAnswered: questions.answered } : {}),
     ...(error ? { error } : {}),
     ...(rawFile ? { rawFile } : {}),
     ...(done?.partial ? { partial: true } : {}),

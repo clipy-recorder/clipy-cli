@@ -49,6 +49,8 @@ export interface WindowState {
   pid: number;
   windowId: number;
   app: string;
+  /** The app's file name, where the shown one is translated. */
+  program?: string;
   title: string;
   snapshotId: string;
   rows: Row[];
@@ -237,13 +239,13 @@ function dialogText(s: WindowState, row: Row | null): string | undefined {
 /** What the safety gate is told about a row, or about the bare window. */
 export function targetOf(s: WindowState, row: Row | null): ActTarget {
   const dialog = dialogText(s, row);
-  if (!row) return { app: s.app, title: s.title, ...(dialog ? { dialog } : {}) };
+  const place = { app: s.app, ...(s.program ? { program: s.program } : {}), title: s.title };
+  if (!row) return { ...place, ...(dialog ? { dialog } : {}) };
   // Text the row wraps names it when it has no name of its own.
   const inner = row.label ? [] : s.texts.filter((t) => t.parent === row.index && t.label).map((t) => t.label);
   const names = [row.label, ...inner, row.placeholder, row.description, row.automationId].filter((n) => n.trim() !== "");
   return {
-    app: s.app,
-    title: s.title,
+    ...place,
     role: row.role,
     ...(names[0] ? { name: names[0] } : {}),
     ...(names.length > 1 ? { altNames: names.slice(1) } : {}),
@@ -293,11 +295,21 @@ function surroundings(s: WindowState, r: Row): string {
   return JSON.stringify([near, texts]);
 }
 
+/** It shows which way it is set, and pressing it turns it the other way. */
+const SWITCH_ROLE = /check|switch|toggle/iu;
+
 /**
  * The row the agent saw, in a fresh reading of the same window. Null when it
- * is gone or when there is no telling which one it is now.
+ * is gone, when there is no telling which one it is now, or when it is a switch
+ * that was turned since: pressing it would undo that.
  */
 export function findAgain(before: WindowState, row: Row, now: WindowState): Row | null {
+  const found = sameAgain(before, row, now);
+  const turned = found && SWITCH_ROLE.test(row.role) && (found.value !== row.value || found.selected !== row.selected);
+  return turned ? null : found;
+}
+
+function sameAgain(before: WindowState, row: Row, now: WindowState): Row | null {
   const alike = (s: WindowState) => s.rows.filter((r) => sameRow(r, row) && parentLabel(s, r) === parentLabel(before, row));
   const [then, matches] = [alike(before), alike(now)];
   // One of two alike that is left may be the other one.

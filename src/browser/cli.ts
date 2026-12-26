@@ -17,6 +17,7 @@ the background, and records the run.
   open <url> [--task "<what for>"] [--title <t>] [--mode preview] [--no-record]
              [--max-actions <n>] [--max-minutes <n>] [--keep-text] [--new-tab]
   snapshot [--interactive] [--max-chars <n>]   the page as text, with refs like @e1
+             wherever a command takes <@ref|css>, a line of it works too: 'button "Save"'
   click <@ref|css> [--double] [--button right|middle]
   fill <@ref|css> <text>                       replaces what the field holds
   type <@ref|css> <text>                       adds to it

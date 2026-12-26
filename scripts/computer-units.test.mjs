@@ -14,9 +14,11 @@ import { claudeArgs, codexArgs, CODEX_OFF, readEvent } from "../dist/computer/ag
 import { openOnMac, pickApp } from "../dist/computer/apps.js";
 import { DRIVER_ASSETS, driverAsset, driverDir, driverEnv, driverLaunch, installDriver, locateDriver, readTarGz, removeDriver, unpackDriver } from "../dist/computer/driver.js";
 import { ALLOWED_TOOLS } from "../dist/computer/driverClient.js";
-import { TOOLS } from "../dist/computer/mcpServer.js";
+import { programName, programOf } from "../dist/computer/program.js";
+import { TASK_TOOL, TOOLS } from "../dist/computer/mcpServer.js";
 import { arrived } from "../dist/computer/session.js";
 import { findAgain, readWindowState, renderTree, targetOf } from "../dist/computer/tree.js";
+import { pickWorker } from "../dist/computer/worker.js";
 import { DoublePress } from "../dist/computer/watch.js";
 
 const work = mkdtempSync(join(tmpdir(), "clipy-computer-units-"));
@@ -205,7 +207,8 @@ try {
 
   await test("no tool and no argument lets an agent approve, or change the mode, limits or recording", () => {
     const words = /approv|confirm|consent|mode|force|allow|limit|record(?!ing)|yes|skip|bypass|unsafe/i;
-    for (const t of TOOLS) {
+    assert.equal(TOOLS.includes(TASK_TOOL), false, "whoever does the task cannot pass it on");
+    for (const t of [TASK_TOOL, ...TOOLS]) {
       assert.doesNotMatch(t.name, words);
       for (const [arg, schema] of Object.entries(t.inputSchema.properties)) {
         assert.doesNotMatch(arg, words, `${t.name}.${arg}`);
@@ -239,6 +242,21 @@ try {
     assert.equal(readEvent("codex", JSON.stringify({ type: "item.started", item: { type: "mcp_tool_call", server: "clipy", tool: "look" } })), null);
   });
 
+  await test("a whole task goes to the person's choice, else to the agent that asks, else to the first one there", () => {
+    const pick = (choice, client, there) => pickWorker({ agent: null, endpoint: null, ...choice }, client, { KEY: "k", OTHER: "" }, (a) => there.includes(a));
+    const both = ["claude", "codex"];
+    assert.equal(pick({}, "claude-code", both).agent, "claude");
+    assert.equal(pick({}, "codex-mcp-client", both).agent, "codex");
+    assert.equal(pick({}, "codex-mcp-client", ["claude"]).agent, "claude");
+    assert.equal(pick({}, null, both).agent, "claude");
+    assert.deepEqual(pick({ agent: "codex", model: "m" }, "claude-code", both), { agent: "codex", model: "m" });
+    assert.throws(() => pick({ agent: "codex" }, "claude-code", ["claude"]), { code: "no_agent" });
+    assert.throws(() => pick({}, "claude-code", []), { code: "no_agent" });
+    const endpoint = { baseUrl: "http://x/v1", model: "m", keyName: "KEY" };
+    assert.deepEqual(pick({ endpoint }, "claude-code", both), { endpoint: { baseUrl: "http://x/v1", model: "m", apiKey: "k" } });
+    assert.throws(() => pick({ endpoint: { ...endpoint, keyName: "OTHER" } }, null, both), { code: "missing_model_key" });
+  });
+
   await test("of controls that look alike, only the one that was seen is used", () => {
     const list = (names) =>
       readWindowState(
@@ -252,6 +270,34 @@ try {
     assert.equal(findAgain(before, second(before), list(["a.txt"])), null, "the one that is left is another one");
     assert.equal(findAgain(before, second(before), list(["b.txt", "c.txt"])), null, "the list moved up");
     assert.equal(findAgain(list(["a.txt"]), list(["a.txt"]).rows[1], list(["a.txt"])).token, "d0");
+  });
+
+  await test("a switch that was turned since is not pressed", () => {
+    const read = (role, says, label = "Wi-Fi") =>
+      readWindowState({ data: { elements: [{ element_index: 0, element_token: "a", role, label, ...says }] }, image: null, text: "", isError: false }, 1, 1);
+    const again = (role, was, now) => findAgain(read(role, was), read(role, was).rows[0], read(role, now));
+    // A Mac has the state in the value, Linux in `selected`.
+    for (const role of ["AXCheckBox", "AXSwitch", "check box", "toggle button"]) {
+      assert.equal(again(role, { value: "0" }, { value: "1" }), null, role);
+      assert.equal(again(role, { selected: true }, { selected: false }), null, role);
+      assert.equal(again(role, { value: "1" }, { value: "1" }).token, "a", role);
+    }
+    for (const role of ["AXTextField", "AXSlider", "AXRadioButton", "push button"]) {
+      assert.equal(again(role, { value: "0" }, { value: "1" }).token, "a", role);
+    }
+  });
+
+  await test("an app is known by its file name too, which a Mac does not translate", async () => {
+    assert.equal(programName("/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal\n"), "Terminal");
+    assert.equal(programName("/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app/Contents/MacOS/Simulator"), "Simulator");
+    assert.equal(programName("/System/Library/Frameworks/Security.framework/Versions/A/MachServices/SecurityAgent.bundle/Contents/MacOS/SecurityAgent"), "SecurityAgent");
+    assert.equal(programName("/usr/libexec/logd"), null);
+    assert.equal(programName(""), null);
+    assert.equal(await programOf(process.pid, "linux"), null);
+    const state = readWindowState({ data: { app_name: "ターミナル", elements: [{ element_index: 0, element_token: "a", role: "AXTextArea" }] }, image: null, text: "", isError: false }, 1, 1);
+    state.program = "Terminal";
+    assert.equal(targetOf(state, state.rows[0]).program, "Terminal");
+    assert.equal(targetOf(state, null).program, "Terminal");
   });
 
   await test("what a password field holds never reaches the agent, whatever the app calls the field", () => {

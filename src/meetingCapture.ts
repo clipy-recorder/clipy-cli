@@ -83,8 +83,14 @@ export function meetingDisplayName(owner: string | undefined): string {
 }
 
 /** Posted in the meeting chat the moment the bot is let in, before anything is recorded. */
-export function consentLine(owner: string | undefined): string {
+export function consentLine(owner: string | undefined, answers = false): string {
   const who = (owner ?? "").replace(/\s+/g, " ").trim().slice(0, 60);
+  if (answers) {
+    return (
+      `Hi, I'm Clipy Notetaker, recording and transcribing this meeting for ${who || "the person who invited me"}. Type "@clipy stop" and I'll leave. ` +
+      `To ask what was said so far, type "@clipy" and your question, and an AI answers here.`
+    );
+  }
   return `Hi, I'm Clipy Notetaker, recording this meeting for ${who || "the person who invited me"}. Type "@clipy stop" and I'll leave.`;
 }
 

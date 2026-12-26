@@ -197,3 +197,13 @@ export const SIGNIN_FIELDS = `() => {${HELPERS}
   walk(document);
   return n;
 }`;
+
+/** Counts the page's changes from the first time it is called. Clipy's own world keeps the count, so the page cannot see it. */
+export const CHANGES = `() => {
+  if (globalThis.clipyChanges === undefined) {
+    globalThis.clipyChanges = 0;
+    new MutationObserver(() => { globalThis.clipyChanges++; }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['hidden', 'open', 'disabled', 'aria-expanded', 'aria-hidden', 'aria-busy', 'class'] });
+  }
+  if (!globalThis.clipyWords) globalThis.clipyWords = !!document.body && document.body.innerText.trim().length >= 40;
+  return { changes: globalThis.clipyChanges, words: globalThis.clipyWords };
+}`;

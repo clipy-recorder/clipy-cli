@@ -1,6 +1,7 @@
 /**
  * Runs the person's own `claude` or `codex` with Clipy's computer tools and
- * nothing else: no shell, no files, no web, no other MCP servers.
+ * nothing else: no shell, no files, no web, no other MCP servers. Without
+ * `server` it gets no tools at all and only answers in text.
  *
  * Checked against claude 2.1.356 (a real run) and codex 0.179.0 (its --help,
  * and a run against a local stand-in for the model).
@@ -24,8 +25,10 @@ export interface AgentRun {
   agent: AgentName;
   task: string;
   model?: string;
-  /** How the agent starts Clipy's server. */
-  server: { command: string; args: string[] };
+  /** How the agent starts Clipy's server; absent means no tools at all. */
+  server?: { command: string; args: string[] };
+  /** Its instructions, in place of the ones for computer use. */
+  system?: string;
   signal: AbortSignal;
   env?: NodeJS.ProcessEnv;
 }
@@ -40,22 +43,22 @@ export const AGENT_PROMPT = `${INSTRUCTIONS}
 You have no other tools: no shell, no files, no web access of your own. Work only through these windows.
 Nobody reads along while you work, so do not ask questions in text. If you cannot go on, call finish and say what you need.`;
 
-export function claudeArgs(run: Pick<AgentRun, "model" | "server">): string[] {
+export function claudeArgs(run: Pick<AgentRun, "model" | "server" | "system">): string[] {
   return [
     "-p",
     "--output-format", "stream-json",
     "--verbose",
     "--tools", "",
     "--strict-mcp-config",
-    "--mcp-config", JSON.stringify({ mcpServers: { [SERVER]: run.server } }),
+    "--mcp-config", JSON.stringify({ mcpServers: run.server ? { [SERVER]: run.server } : {} }),
     "--setting-sources", "",
-    "--allowedTools", `mcp__${SERVER}`,
+    ...(run.server ? ["--allowedTools", `mcp__${SERVER}`] : []),
     "--permission-mode", "dontAsk",
     "--permission-prompts", "none",
     "--no-session-persistence",
     "--disable-slash-commands",
     "--no-chrome",
-    "--system-prompt", AGENT_PROMPT,
+    "--system-prompt", run.system ?? AGENT_PROMPT,
     ...(run.model ? ["--model", run.model] : []),
   ];
 }
@@ -93,18 +96,22 @@ export function codexArgs(run: Pick<AgentRun, "model" | "server">, features: rea
     ...set("approval_policy", "never"),
     ...set("web_search", "disabled"),
     ...CODEX_OFF.filter((f) => features.includes(f)).flatMap((f) => ["--disable", f]),
-    ...set(`${server}.command`, run.server.command),
-    ...set(`${server}.args`, run.server.args),
-    ...set(`${server}.tool_timeout_sec`, TOOL_TIMEOUT_S),
-    // Codex asks nobody about these calls: Clipy's own gate does the asking.
-    ...set(`${server}.default_tools_approval_mode`, "approve"),
+    ...(run.server
+      ? [
+          ...set(`${server}.command`, run.server.command),
+          ...set(`${server}.args`, run.server.args),
+          ...set(`${server}.tool_timeout_sec`, TOOL_TIMEOUT_S),
+          // Codex asks nobody about these calls: Clipy's own gate does the asking.
+          ...set(`${server}.default_tools_approval_mode`, "approve"),
+        ]
+      : []),
     ...(run.model ? ["--model", run.model] : []),
     "-",
   ];
 }
 
-/** `codex features list`: a name it does not know would stop the run. */
-function codexFeatures(env: NodeJS.ProcessEnv): string[] {
+/** `codex features list`: a name it does not know would stop the run. Throws when this codex cannot run without its shell. */
+export function codexFeatures(env: NodeJS.ProcessEnv): string[] {
   const codex = agentProgram("codex", env);
   const r = spawnSync(codex.command, [...codex.before, "features", "list"], { encoding: "utf8", env, timeout: 20_000, windowsHide: true });
   const names = (r.stdout ?? "").split("\n").map((l) => l.trim().split(/\s+/u)[0]).filter(Boolean);
@@ -180,7 +187,7 @@ export async function runAgent(run: AgentRun): Promise<AgentEnd> {
       child.stderr.on("data", (d: Buffer) => (stderr = (stderr + d.toString()).slice(-4000)));
       child.stdin.on("error", () => {});
       // On stdin, so the task is not in the process list.
-      child.stdin.end(run.agent === "claude" ? run.task : `${AGENT_PROMPT}\n\nThe task: ${run.task}`);
+      child.stdin.end(run.agent === "claude" ? run.task : `${run.system ?? AGENT_PROMPT}\n\nThe task: ${run.task}`);
       run.signal.addEventListener("abort", kill, { once: true });
       if (run.signal.aborted) kill();
       child.on("error", (e: NodeJS.ErrnoException) =>

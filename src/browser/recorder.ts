@@ -111,6 +111,8 @@ export class ScreencastRecorder {
   private lastWrittenMs = -1;
   private pending: { atMs: number; jpeg: Buffer } | null = null;
   private frames = 0;
+  /** Pictures Chrome has sent, whether they are in the video yet or not. */
+  private arrived = 0;
   private readonly startedAt = Date.now();
   private pausedAt: number | null = null;
   private pausedTotal = 0;
@@ -180,6 +182,20 @@ export class ScreencastRecorder {
     if (!this.stopped) await this.startCast().catch(() => {});
   }
 
+  /**
+   * Shows the page as it is now for `ms` in the video, without anyone waiting
+   * that long: only the video's clock moves on. Used for the outline around
+   * what is about to be clicked.
+   */
+  async hold(ms: number): Promise<void> {
+    if (this.pausedAt !== null || this.stopped) return;
+    const before = this.arrived;
+    for (let waited = 0; this.arrived === before && waited < 120; waited += 10) await new Promise<void>((done) => setTimeout(done, 10));
+    if (this.pausedAt !== null || this.stopped) return;
+    this.flushPending();
+    this.pausedTotal -= ms;
+  }
+
   private onEvent(event: CdpEvent): void {
     if (event.method === "Page.frameNavigated" && event.sessionId === this.sessionId) {
       const { frame } = event.params as { frame: { url: string; parentId?: string } };
@@ -196,6 +212,7 @@ export class ScreencastRecorder {
     // Chrome's own capture time, unless the clock says something impossible.
     const at = this.clockMs(Math.abs(wall - Date.now()) < 5_000 ? wall : Date.now());
     this.pending = { atMs: Math.round(at), jpeg };
+    this.arrived++;
     if (at - this.lastWrittenMs >= MIN_FRAME_GAP_MS) this.flushPending();
   }
 

@@ -28,8 +28,8 @@ export interface ConfirmRequest {
 
 export type ConfirmAnswer = "yes" | "no" | "no_one_to_ask";
 
-/** Sends one MCP `elicitation/create` and returns the client's result. */
-export type Elicit = (params: Record<string, unknown>, timeoutMs: number) => Promise<unknown>;
+/** Sends one MCP `elicitation/create` and returns the client's result. An aborted signal takes the question back. */
+export type Elicit = (params: Record<string, unknown>, timeoutMs: number, signal?: AbortSignal) => Promise<unknown>;
 
 export const CONFIRM_TIMEOUT_MS = 2 * 60_000;
 export const YES = "Do it once";
@@ -44,7 +44,7 @@ export function confirmText(req: ConfirmRequest): string {
   return lines.join("\n");
 }
 
-export async function askByElicitation(elicit: Elicit, req: ConfirmRequest, timeoutMs = CONFIRM_TIMEOUT_MS): Promise<ConfirmAnswer> {
+export async function askByElicitation(elicit: Elicit, req: ConfirmRequest, timeoutMs = CONFIRM_TIMEOUT_MS, signal?: AbortSignal): Promise<ConfirmAnswer> {
   try {
     const answer = (await elicit(
       {
@@ -58,6 +58,7 @@ export async function askByElicitation(elicit: Elicit, req: ConfirmRequest, time
         },
       },
       timeoutMs,
+      signal,
     )) as { action?: unknown; content?: { decision?: unknown } } | null;
     return answer?.action === "accept" && answer.content?.decision === YES ? "yes" : "no";
   } catch {
@@ -178,6 +179,6 @@ export function makeAsker(elicit: Elicit | null): Asker {
     if (signal?.aborted) return "no";
     if (!elicit) return askOnScreen(req, CONFIRM_TIMEOUT_MS, signal);
     const takenBack = new Promise<ConfirmAnswer>((done) => signal?.addEventListener("abort", () => done("no"), { once: true }));
-    return Promise.race([askByElicitation(elicit, req), takenBack]);
+    return Promise.race([askByElicitation(elicit, req, CONFIRM_TIMEOUT_MS, signal), takenBack]);
   };
 }

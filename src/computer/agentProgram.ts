@@ -51,4 +51,6 @@ export function endAgent(child: ChildProcess): void {
     return;
   }
   child.kill();
+  // One that does not listen is ended all the same.
+  setTimeout(() => child.kill("SIGKILL"), 2000).unref();
 }

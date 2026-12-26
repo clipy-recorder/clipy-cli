@@ -81,7 +81,7 @@ function decodeName(href: string): string {
 /** Same element, same meaning? Compared right before acting. */
 export function sameTarget(before: Described, after: Described): boolean {
   const key = (d: Described) =>
-    JSON.stringify([d.role, d.name, d.names, d.tag, d.type, d.password, d.href, d.dialog, d.url.replace(/#.*$/, ""), d.disabled]);
+    JSON.stringify([d.role, d.name, d.state, d.names, d.tag, d.type, d.password, d.href, d.dialog, d.url.replace(/#.*$/, ""), d.disabled]);
   return key(before) === key(after);
 }
 

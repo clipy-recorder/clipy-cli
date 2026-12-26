@@ -6,26 +6,17 @@
  * the recording. The agent CLI gets a pipe to the tools and nothing else.
  */
 
-import { randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
-import { createServer, type Server, type Socket } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { makeAsker } from "../act/confirm.js";
 import { describeStep, oneLine, type PublishResult } from "../act/run.js";
-import { runAgent, type AgentName } from "./agentCli.js";
-import { runLoop, type Endpoint } from "./loop.js";
-import { serveComputer } from "./mcpServer.js";
 import type { ComputerSession } from "./session.js";
 import { publishSession, startSession, type RunChoices } from "./start.js";
+import { workerName, workOn, type Worker } from "./worker.js";
 
 export interface DoOptions extends RunChoices {
   task: string;
   title?: string;
-  agent: AgentName | null;
-  endpoint: Endpoint | null;
-  model?: string;
+  worker: Worker;
   version: string;
   json: boolean;
 }
@@ -44,7 +35,7 @@ export async function runDo(o: DoOptions): Promise<DoResult> {
     ...o,
     kind: "do",
     title: o.title || oneLine(o.task, 80),
-    agent: o.agent ?? o.model ?? null,
+    agent: workerName(o.worker),
     // Always a window on this screen: the agent must not be the one that answers.
     ask: makeAsker(null),
     notify: say,
@@ -56,32 +47,17 @@ export async function runDo(o: DoOptions): Promise<DoResult> {
   let end: { ok: boolean; summary: string };
   let title: string | null = null;
   try {
-    if (o.endpoint) {
-      end = await runLoop({
-        session,
-        task: o.task,
-        endpoint: o.endpoint,
-        askPerson: !o.json && process.stdin.isTTY ? askInTerminal : null,
-        say: (t) => say(`  ${t}`),
-        preview: o.mode === "preview",
-      });
-    } else {
-      const pipe = await openPipe(session, o.version);
-      try {
-        const agent = await runAgent({
-          agent: o.agent!,
-          task: o.task,
-          model: o.model,
-          server: { command: process.execPath, args: [process.argv[1], "computer", "mcp", "--connect", pipe.path] },
-          signal: session.signal,
-        });
-        const said = pipe.finished();
-        title = said?.title ?? null;
-        end = said ? { ok: said.ok && agent.ok, summary: agent.ok ? said.summary : agent.text } : { ok: agent.ok, summary: agent.text };
-      } finally {
-        pipe.close();
-      }
-    }
+    const done = await workOn({
+      session,
+      worker: o.worker,
+      task: o.task,
+      version: o.version,
+      signal: session.signal,
+      askPerson: !o.json && process.stdin.isTTY ? askInTerminal : null,
+      say: (t) => say(`  ${t}`),
+    });
+    title = done.title;
+    end = done;
   } catch (e) {
     end = { ok: false, summary: e instanceof Error ? e.message : String(e) };
   }
@@ -105,41 +81,4 @@ function askInTerminal(question: string): Promise<string | null> {
       rl.close();
     });
   });
-}
-
-/** Clipy's MCP server on a socket only this person can open, for one client. */
-async function openPipe(session: ComputerSession, version: string) {
-  const windows = process.platform === "win32";
-  const dir = windows ? null : mkdtempSync(join(tmpdir(), "clipy-do-"));
-  const path = dir ? join(dir, "mcp.sock") : `\\\\.\\pipe\\clipy-do-${randomBytes(16).toString("hex")}`;
-  let finished: { summary: string; ok: boolean; title: string | null } | null = null;
-  let client: Socket | null = null;
-  const server: Server = createServer((socket) => {
-    if (client) return void socket.destroy();
-    client = socket;
-    socket.on("error", () => {});
-    void serveComputer({
-      input: socket,
-      output: socket,
-      version,
-      open: async () => session,
-      publish: null,
-      onFinish: (summary, ok, title) => {
-        finished = { summary, ok, title };
-      },
-    });
-  });
-  await new Promise<void>((done, fail) => {
-    server.once("error", fail);
-    server.listen(path, () => done());
-  });
-  return {
-    path,
-    finished: () => finished,
-    close: () => {
-      client?.destroy();
-      server.close();
-      if (dir) rmSync(dir, { recursive: true, force: true });
-    },
-  };
 }

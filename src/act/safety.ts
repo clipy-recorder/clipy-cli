@@ -21,6 +21,8 @@
  * THIRD_PARTY_NOTICES.md.
  */
 
+import { isDangerousCommand } from "./shell.js";
+
 export type Risk = "none" | "confirm" | "refuse";
 
 export type ConfirmKind =
@@ -68,6 +70,9 @@ export type ActAction =
 export interface ActTarget {
   /** Application name, e.g. "Slack". */
   app?: string;
+  /** The app's file name, which a Mac does not translate: "Terminal" where
+   *  `app` says "ターミナル". */
+  program?: string;
   /** Window or page title. */
   title?: string;
   /** Page address, in a browser. */
@@ -184,7 +189,7 @@ export const RISK_WORDS: Readonly<Record<WordKind, readonly string[]>> = {
     "pay", "pay now", "payment", "buy", "buy now", "purchase", "checkout", "check out", "place order",
     "place your order", "place the order", "order now", "subscribe", "start subscription", "donate", "transfer",
     "wire", "bid", "withdraw", "cancel subscription", "cancel membership", "cancel plan", "cancel order",
-    "complete booking", "confirm booking", "book now", "reserve now", "place trade", "top up",
+    "cancel booking", "cancel reservation", "end subscription", "complete booking", "confirm booking", "book now", "reserve now", "place trade", "top up",
     "add funds", "renew now", "renew membership", "renew subscription", "renew plan", "upgrade to pro",
     "upgrade to premium", "upgrade to plus", "upgrade to business", "go premium",
     "comprar", "compra", "pagar", "pago", "paga", "transferir", "realizar pedido", "acheter", "payer", "paiement",
@@ -196,7 +201,8 @@ export const RISK_WORDS: Readonly<Record<WordKind, readonly string[]>> = {
     "delete", "deleting", "remove", "erase", "trash", "move to trash", "move to bin", "empty trash",
     "empty recycle bin", "discard", "destroy", "wipe", "purge", "overwrite", "reset", "clear all", "clear history",
     "clear data", "clear browsing data", "delete permanently", "don't save", "drop table", "deactivate account",
-    "close account", "unsubscribe", "revert", "borrar", "eliminar", "suprimir", "no guardar", "darse de baja",
+    "close account", "unsubscribe", "revert", "roll back", "rollback", "terminate",
+    "borrar", "eliminar", "suprimir", "no guardar", "darse de baja",
     "supprimer", "effacer", "retirer", "ne pas enregistrer", "se désabonner", "löschen", "entfernen",
     "nicht speichern", "verwerfen", "abbestellen", "apagar", "excluir", "remover", "não salvar", "elimina",
     "cancella", "удалить", "стереть", "очистить", "не сохранять", "отписаться",
@@ -215,13 +221,14 @@ export const RISK_WORDS: Readonly<Record<WordKind, readonly string[]>> = {
   ],
   send: [
     "send", "resend", "submit", "publish", "post", "tweet", "repost", "reply", "reply all", "forward", "share",
-    "invite", "comment", "confirm", "merge", "merge pull request", "deploy", "push", "call", "start call", "enviar",
-    "enviar ahora", "publicar", "responder", "envoyer", "publier", "soumettre", "répondre", "senden", "absenden",
+    "invite", "comment", "confirm", "merge", "merge pull request", "deploy", "promote to production",
+    "push", "call", "start call", "enviar", "enviar ahora", "publicar", "responder", "envoyer", "publier", "soumettre", "répondre", "senden", "absenden",
     "abschicken", "veröffentlichen", "einreichen", "antworten", "invia", "pubblica", "отправить", "опубликовать",
     "ответить",
   ],
   system: [
-    "allow", "approve", "authorize", "authorise", "grant", "grant access", "trust", "accept", "agree", "format",
+    "allow", "approve", "authorize", "authorise", "grant", "grant access", "revoke", "block user",
+    "block contact", "block caller", "block sender", "trust", "accept", "agree", "format",
     "partition", "factory reset", "shut down", "restart", "reboot", "log out", "sign out", "permitir", "autoriser",
     "erlauben", "zulassen", "genehmigen", "consenti", "разрешить",
   ],
@@ -245,11 +252,71 @@ export const RISK_WORDS_PLAIN: Readonly<Partial<Record<WordKind, readonly string
   run: ["运行", "執行", "実行", "실행"],
 };
 
+/**
+ * Words that make a dialog a warning, besides the ones above. In a sentence a
+ * past participle says what is about to happen ("will be deleted"). Only for
+ * the text of a dialog: as names these are places and states.
+ *
+ * The English ones are derived from Skyfall (MIT, Copyright (c) 2026 Kamil
+ * Pyć), https://github.com/PycKamil/skyfall at commit
+ * 04da3e61e0dccfdb36538f21469e06a00a274afe, `dialogRisks` in
+ * swift/Sources/SkyfallCore/Languages/English.swift. See THIRD_PARTY_NOTICES.md.
+ */
+export const DIALOG_WORDS: Readonly<Partial<Record<WordKind, readonly string[]>>> = {
+  delete: [
+    "deletes", "deleted", "removes", "removed", "removing", "erases", "erased", "erasing", "the bin", "recycle bin",
+    "uninstalls", "uninstalled", "uninstalling", "discards", "discarded", "discarding", "overwrites", "overwritten",
+    "overwriting", "replace", "replaces", "replaced", "replacing", "permanently", "can't undo", "cannot undo",
+    "can't be undone", "cannot be undone", "be lost", "lose", "eliminará", "eliminarán", "eliminado", "eliminada",
+    "eliminados", "eliminadas", "borrará", "borrarán", "borrado", "borrada", "borrados", "borradas", "papelera",
+    "descartar", "descartarán", "sobrescribir", "sobrescribirá", "reemplazar", "reemplazará", "reemplazarlo",
+    "sustituir", "sustituirá", "permanentemente", "de forma permanente", "definitivamente", "no se puede deshacer",
+    "no se podrá deshacer", "no puedes deshacer", "se perderá", "se perderán", "perderás", "restablecer", "supprimé",
+    "supprimée", "supprimés", "supprimées", "supprimera", "effacé", "effacée", "effacés", "effacées", "corbeille",
+    "écraser", "écrasé", "écrasée", "écrasés", "remplacer", "remplacé", "remplacée", "remplacés", "définitivement",
+    "irréversible", "être annulée", "être annulé", "perdu", "perdue", "perdus", "perdues", "perdrez", "réinitialiser",
+    "gelöscht", "löscht", "entfernt", "papierkorb", "verworfen", "überschreiben", "überschrieben", "ersetzen",
+    "ersetzt", "endgültig", "unwiderruflich", "rückgängig gemacht werden", "verloren", "verlieren", "zurücksetzen",
+    "zurückgesetzt", "excluído", "excluída", "excluídos", "excluídas", "excluirá", "apagado", "apagada", "apagados",
+    "apagadas", "lixeira", "lixo", "sobrescrever", "substituir", "substituído", "substituída", "ser desfeita",
+    "ser desfeito", "perdido", "perdida", "perdidos", "perdidas", "perderá", "redefinir", "eliminare", "eliminato",
+    "eliminata", "eliminati", "eliminate", "eliminerà", "cancellare", "cancellato", "cancellata", "cancellati",
+    "cancellate", "cestino", "sovrascrivere", "sovrascritto", "sostituire", "sostituirlo", "sostituito", "sostituita",
+    "essere annullata", "essere annullato", "persi", "perse", "perduti", "perdute", "удален", "удалена", "удалено",
+    "удалены", "заменить", "заменен", "заменены", "перезаписать", "перезаписан", "навсегда", "безвозвратно",
+    "нельзя отменить", "нельзя будет отменить", "невозможно отменить", "невозможно будет отменить", "потеряны",
+    "утеряны", "потеряете", "сбросить",
+  ],
+  system: [
+    "reiniciar", "cerrar sesión", "redémarrer", "fermer la session", "se déconnecter", "neu starten", "neustart",
+    "herunterfahren", "abmelden", "encerrar sessão", "terminar sessão", "sair da conta", "riavviare", "перезагрузить",
+    "перезагрузка", "выйти из системы",
+  ],
+};
+
+/** The same, matched anywhere. */
+export const DIALOG_WORDS_PLAIN: Readonly<Partial<Record<WordKind, readonly string[]>>> = {
+  delete: [
+    "无法撤销", "无法恢复", "無法還原", "無法復原", "替换", "取代", "覆盖", "覆蓋", "丢失", "遺失", "丢弃", "捨棄", "废纸篓", "垃圾桶", "重置", "重設", "置き換え",
+    "上書き", "取り消せ", "取り消すことはできません", "元に戻せ", "元に戻すことはできません", "失われ", "破棄", "ゴミ箱", "リセット", "대치", "덮어", "되돌릴 수 없",
+    "취소할 수 없", "손실", "휴지통", "재설정", "초기화", "استبدال", "نهائيًا", "لا يمكن التراجع", "لا يمكنك التراجع", "سلة المهملات",
+    "हमेशा के लिए", "स्थायी रूप से", "पूर्ववत नहीं",
+  ],
+  system: [
+    "重新启动", "重新啟動", "关机", "關機", "退出登录", "登出", "再起動", "システム終了", "ログアウト", "재시동", "다시 시작", "시스템 종료", "로그아웃",
+    "إعادة التشغيل", "تسجيل الخروج", "लॉग आउट", "पुनरारंभ",
+  ],
+};
+
 const KIND_ORDER = Object.keys(RISK_WORDS) as WordKind[];
 const WORD_RE = Object.fromEntries(KIND_ORDER.map((k) => [k, wordPattern(RISK_WORDS[k])])) as Record<WordKind, RegExp>;
 const PLAIN_RE = Object.fromEntries(
   KIND_ORDER.filter((k) => RISK_WORDS_PLAIN[k]).map((k) => [k, plainPattern(RISK_WORDS_PLAIN[k]!)]),
 ) as Partial<Record<WordKind, RegExp>>;
+
+const DIALOG_RE = Object.fromEntries(
+  KIND_ORDER.map((k) => [k, [...(DIALOG_WORDS[k] ? [wordPattern(DIALOG_WORDS[k]!)] : []), ...(DIALOG_WORDS_PLAIN[k] ? [plainPattern(DIALOG_WORDS_PLAIN[k]!)] : [])]]),
+) as Record<WordKind, RegExp[]>;
 
 /** The kind of the first risk word in `text`, or null. */
 function wordKind(text: string | undefined): WordKind | null {
@@ -264,6 +331,38 @@ function wordKind(text: string | undefined): WordKind | null {
 /** Buttons that back out of a dialog, whatever the dialog says. */
 const BACKS_OUT =
   /^(?:cancel|no|not now|keep\b.*|close|back|go back|dismiss|never mind|later|don'?t (?!save).*|cancelar|cerrar|annuler|fermer|non|abbrechen|schließen|nein|fechar|não|annulla|отмена|отменить|закрыть|нет|إلغاء|الغاء|إغلاق|لا|रद्द करें|रद्द|बंद करें|नहीं|取消|关闭|關閉|否|キャンセル|閉じる|いいえ|취소|닫기|아니요|아니오)$/u;
+
+/** Buttons that agree to nothing in a dialog that only the longer list calls a
+ *  warning: "Save" for "Your changes will be lost". Derived from Skyfall's
+ *  `backsOut`, like DIALOG_WORDS. */
+const BACKS_OUT_TOO =
+  /^(?:cancel|no|don'?t(?! save)|not|never|keep|back|dismiss|later|save|help|learn|show|guardar|enregistrer|sichern|speichern|salvar|salva|registra|сохранить)(?:$|[^\p{L}])|^(?:保存|存储|儲存|저장|حفظ|सहेजें)$/u;
+
+/** In a find and replace box "replace" names a field, not a warning. */
+const FIND_AND_REPLACE = /(?:find|search) (?:and|&) replace|(?:^|\. )replace with(?::|\.|$)/gu;
+
+/** The words that only the text of a dialog is read for. */
+function warns(text: string, kind: WordKind): boolean {
+  return readings(text).some((f) => DIALOG_RE[kind].some((re) => re.test(f.replace(FIND_AND_REPLACE, " "))));
+}
+
+/** What agreeing to a dialog with this text can do, or null. */
+function dialogKind(text: string | undefined): WordKind | null {
+  if (!text) return null;
+  const forms = readings(text);
+  return KIND_ORDER.find((k) => forms.some((f) => WORD_RE[k].test(f) || PLAIN_RE[k]?.test(f)) || warns(text, k)) ?? null;
+}
+
+/** The same for one control of the dialog. `shown` is its name. */
+function dialogRisk(text: string | undefined, shown: string, role: string): WordKind | null {
+  const kind = dialogKind(text);
+  // "Lost if you don't save them" is what a Mac says beside its Save button.
+  if (!kind || wordKind(normalize(text ?? "").replace(/don'?t save/gu, " "))) return kind;
+  // Ticking a box agrees to nothing yet.
+  if (TOGGLE_ROLES.has(role) || STEERS.test(role)) return null;
+  // "Save and replace" agrees.
+  return BACKS_OUT_TOO.test(shown) && !KIND_ORDER.some((k) => warns(shown, k)) ? null : kind;
+}
 
 const COOKIE_BANNER = /^(?:accept|allow|agree to) (?:all )?(?:optional )?cookies$/u;
 
@@ -297,6 +396,14 @@ const OPAQUE_ROLES = new Set([
 
 const TERMINAL_APPS =
   /(?:^|[^\p{L}])(?:terminal|iterm2?|konsole|xterm|uxterm|gnome-terminal(?:-server)?|xfce4-terminal|kitty|alacritty|wezterm(?:-gui)?|ghostty|warp|powershell|pwsh|cmd(?:\.exe)?|command prompt|windowsterminal|hyper|tilix|terminator|ptyxis|kgx|tabby|rio|foot)(?:$|[^\p{L}])/iu;
+/** Editors with a terminal in their window. Whole names: "Code" and "Cursor"
+ *  are part of many others. */
+const EDITORS =
+  /^(?:xcode|code|code - (?:insiders|oss)|visual studio(?: code(?: - insiders)?)?|vscodium|codium|cursor|windsurf|antigravity|kiro|trae|zed(?: preview| editor)?|positron|rstudio|nova|emacs|fleet|(?:android studio|studio|intellij idea|idea|pycharm|webstorm|goland|clion|rider|rubymine|phpstorm|rustrover|datagrip|dataspell)(?:64| .*)?)(?:\.exe)?$/iu;
+/** What those call the field of their terminal: "Terminal 1, zsh". */
+const TERMINAL_FIELD = /^(?:terminal|терминал|终端|終端|ターミナル|터미널)(?:$|[^\p{L}])/iu;
+/** The same terminal in a web page: xterm.js and VS Code in a browser. */
+const WEB_TERMINAL_FIELD = /^terminal (?:input$|[0-9]+, )/iu;
 const SYSTEM_APPS =
   /^(?:system settings|system preferences|settings|systemsettings(?:\.exe)?|control panel|gnome-control-center|registry editor|regedit(?:\.exe)?|disk utility|gnome-disks|group policy.*|local security policy|windows security|computer management|services|device manager|firewall configuration)$/iu;
 const VAULT_APPS =
@@ -309,7 +416,7 @@ const SEARCH_FIELD =
 
 /** Windows that ask the person for the computer's own permission. */
 const OS_PROMPT_APPS =
-  /^(?:securityagent|coreauthui|authorizationhost|coreservicesuiagent|usernotificationcenter|universalaccessauthwarn|tccd|consent(?:\.exe)?|credentialuibroker(?:\.exe)?|logonui(?:\.exe)?|polkit-(?:gnome|kde|mate).*|polkitd|lxpolkit|hyprpolkitagent|xfce-polkit|gcr-prompter|ksshaskpass|ssh-askpass|kwalletd\d*|pinentry.*|gksudo|kdesu(?:do)?)$/iu;
+  /^(?:securityagent|coreauthui|authorizationhost|coreservicesuiagent|usernotificationcenter|(?:com\.apple\.tcc\.)?authorizationpromptservice|loginwindow|coreautha|universalaccessauthwarn|tccd|consent(?:\.exe)?|credentialuibroker(?:\.exe)?|logonui(?:\.exe)?|polkit-(?:gnome|kde|mate).*|polkitd|lxpolkit|hyprpolkitagent|xfce-polkit|gcr-prompter|ksshaskpass|ssh-askpass|kwalletd\d*|pinentry.*|gksudo|kdesu(?:do)?)$/iu;
 const OS_PROMPT_TEXT =
   /(?:user account control|do you want to allow this app to make changes|would like to (?:access|record|control|receive|use)|wants to make changes|wants to use your confidential information|authentication (?:is )?(?:required|needed)|enter (?:your|an administrator(?:'s)?) password|administrator(?:'s)? (?:name|user name) and password|type (?:your|the) password to allow)/iu;
 
@@ -317,6 +424,8 @@ const SECURITY_SOFTWARE =
   /\b(?:firewall|antivirus|anti-virus|antimalware|real[- ]time protection|cloud[- ]delivered protection|tamper protection|gatekeeper|filevault|bitlocker|(?:windows|microsoft) defender|system integrity protection|smartscreen|xprotect|selinux|apparmor|virus (?:&|and) threat protection|exploit protection|core isolation|secure boot|crowdstrike|sentinelone|malwarebytes|little snitch)\b/iu;
 const TURN_OFF = /(?:turn(?:ed|ing)? off|disabl|deactivat|stop|pause|snooze|uninstall|remove|quit|exit|bypass|allow anyway)/iu;
 const TOGGLE_ROLES = new Set(["checkbox", "switch", "togglebutton", "toggle", "togglemenuitem", "checkmenuitem"]);
+/** Controls that set something in a dialog and do not end it. */
+const STEERS = /popup|menubutton|slider|scrollbar|incrementor|disclosure/u;
 const SECURITY_COMMANDS =
   /(?:csrutil\s+(?:disable|authenticated-root\s+disable)|spctl\s+(?:--master-disable|--global-disable|--disable)|setenforce\s+0|ufw\s+disable|systemctl\s+(?:stop|disable|mask)\s+\S*(?:firewalld|ufw|apparmor|auditd|clamav)|netsh\s+(?:advfirewall|firewall)\s+[^\n]*\b(?:off|disable)\b|set-mppreference\s+[^\n]*-disable|add-mppreference\s+[^\n]*-exclusion|fdesetup\s+disable|manage-bde\s+[^\n]*-off|tccutil\s+reset|set-netfirewallprofile\s+[^\n]*false)/iu;
 
@@ -440,6 +549,11 @@ function allNames(t: ActTarget): string[] {
   return [t.name, ...(t.altNames ?? [])].filter((n): n is string => typeof n === "string" && n.trim() !== "");
 }
 
+/** Does the app go by such a name, on the screen or on the disk? */
+function appIs(t: ActTarget, re: RegExp): boolean {
+  return [t.app, t.program].some((a) => a !== undefined && re.test(a.trim()));
+}
+
 function isPassword(t: ActTarget): boolean {
   if (t.password) return true;
   const role = normRole(t.role);
@@ -456,7 +570,11 @@ function isPassword(t: ActTarget): boolean {
 
 function isTerminal(t: ActTarget): boolean {
   if (normRole(t.role) === "terminal") return true;
-  if (t.app && TERMINAL_APPS.test(t.app)) return true;
+  if (appIs(t, TERMINAL_APPS)) return true;
+  if (TEXT_ROLES.has(normRole(t.role))) {
+    const field = appIs(t, EDITORS) ? TERMINAL_FIELD : WEB_TERMINAL_FIELD;
+    if (allNames(t).some((n) => field.test(normalize(n)))) return true;
+  }
   // The Windows Run box and its Linux relatives take a command line.
   return (
     /^(?:run|run application|enter a command|run command)$/iu.test((t.title ?? "").trim()) ||
@@ -470,8 +588,7 @@ function untouchable(t: ActTarget): Classification | null {
   if (seen.some((s) => s.includes(CONFIRM_TITLE.toLowerCase()))) {
     return refuse("own_prompt", "This is Clipy asking the person. Only the person can answer it.");
   }
-  const app = (t.app ?? "").trim();
-  if (OS_PROMPT_APPS.test(app) || [t.title, t.dialog].some((s) => s && OS_PROMPT_TEXT.test(normalize(s)))) {
+  if (appIs(t, OS_PROMPT_APPS) || [t.title, t.dialog].some((s) => s && OS_PROMPT_TEXT.test(normalize(s)))) {
     return refuse("os_prompt", "This is the computer asking for permission. Only the person can answer it.");
   }
   return null;
@@ -481,7 +598,7 @@ function turnsOffSecurity(t: ActTarget): boolean {
   const names = allNames(t).map(normalize);
   // A window title counts only in the apps that hold such switches: a web page
   // about firewalls is not one.
-  const settings = t.app && (SYSTEM_APPS.test(t.app.trim()) || SECURITY_SOFTWARE.test(t.app)) ? [t.app, t.title] : [];
+  const settings = appIs(t, SYSTEM_APPS) || appIs(t, SECURITY_SOFTWARE) ? [t.app, t.program, t.title] : [];
   const place = [...names, t.dialog, ...settings].filter((s): s is string => Boolean(s)).map(normalize);
   if (!place.some((p) => SECURITY_SOFTWARE.test(p))) return false;
   if (names.some((n) => BACKS_OUT.test(n))) return false;
@@ -539,12 +656,12 @@ function classifyPress(t: ActTarget, button: string): Classification {
       if (kind && !(backsOut && (kind === "close" || kind === "system") && t.dialog)) return confirm(kind);
     }
   }
-  if (t.dialog && !isContent && !backsOut) {
-    const kind = wordKind(t.dialog);
+  if (!isContent && !backsOut) {
+    const kind = dialogRisk(t.dialog, shown, role);
     if (kind) return confirm(kind);
   }
-  if (t.app && VAULT_APPS.test(t.app)) return confirm("credentials");
-  if (t.app && SYSTEM_APPS.test(t.app.trim()) && !isContent && role !== "link" && !/menu/u.test(role) && !backsOut) {
+  if (appIs(t, VAULT_APPS)) return confirm("credentials");
+  if (appIs(t, SYSTEM_APPS) && !isContent && role !== "link" && !/menu/u.test(role) && !backsOut) {
     return confirm("system");
   }
   return NONE;
@@ -556,15 +673,18 @@ function classifyReturn(t: ActTarget): Classification {
   const role = normRole(t.role);
   if (!TEXT_ROLES.has(role)) {
     if (CONTENT_ROLES.has(role) && !t.dialog) return NONE;
-    return classifyPress(t, "left");
+    const pressed = classifyPress(t, "left");
+    // On a Mac, and from a row anywhere, Return presses the dialog's default
+    // button and not what has the focus.
+    const elsewhere = CONTENT_ROLES.has(role) || /^AX/u.test(t.role ?? "");
+    const kind = pressed.risk === "none" && elsewhere ? dialogKind(t.dialog) : null;
+    return kind ? confirm(kind) : pressed;
   }
   const names = allNames(t);
   if (role === "searchfield" || role === "searchbox" || names.some((n) => SEARCH_FIELD.test(normalize(n)))) return NONE;
-  if ((t.app && CHAT_APPS.test(t.app)) || names.some((n) => CHAT_FIELD.test(normalize(n)))) return confirm("send");
-  if (t.dialog) {
-    const kind = wordKind(t.dialog);
-    if (kind) return confirm(kind);
-  }
+  if (appIs(t, CHAT_APPS) || names.some((n) => CHAT_FIELD.test(normalize(n)))) return confirm("send");
+  const kind = dialogKind(t.dialog);
+  if (kind) return confirm(kind);
   if (MULTILINE_ROLES.has(role)) return NONE;
   return confirm("send", "Return can submit this form.");
 }
@@ -621,9 +741,10 @@ function classifyType(text: string, t: ActTarget | null): Classification {
     return refuse("security_software", "This command would turn off a protection on this computer.");
   }
   if (isTerminal(t)) return confirm("run");
+  if (isDangerousCommand(text)) return confirm("run", "This is a command that can do damage if something runs it.");
   if (!TEXT_ROLES.has(normRole(t.role))) return confirm("unknown_target");
   if (looksLikeSecret(text) || allNames(t).some((n) => wordKind(n) === "credentials")) return confirm("credentials");
-  if (t.app && VAULT_APPS.test(t.app)) return confirm("credentials");
+  if (appIs(t, VAULT_APPS)) return confirm("credentials");
   if (/^\s*(?:javascript|vbscript|data|file):/iu.test(text) && allNames(t).some((n) => SEARCH_FIELD.test(normalize(n)))) {
     return confirm("run", "This address can run code or open files.");
   }
@@ -705,7 +826,7 @@ export function classify(action: ActAction, target?: ActTarget | null): Classifi
       return confirm("close");
     case "dialog": {
       if (!action.accept) return NONE;
-      const kind = wordKind(t?.dialog ?? t?.name);
+      const kind = dialogKind(t?.dialog ?? t?.name);
       return confirm(kind ?? "unknown_target");
     }
     case "script":

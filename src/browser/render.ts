@@ -17,7 +17,8 @@ function pageLine(page: Page): string {
   return `${page.tab ?? ""}${page.url ? ` ${page.url}` : ""}${page.title ? ` ${JSON.stringify(page.title)}` : ""}`.trim();
 }
 
-export function renderReply(command: string, reply: Reply): string {
+/** `look` is the page after an action: all of it, or what changed. */
+export function renderReply(command: string, reply: Reply, look?: Reply | null): string {
   const lines: string[] = [];
   const fromPage: string[] = [];
   const page = reply.page as Page | undefined;
@@ -68,6 +69,15 @@ export function renderReply(command: string, reply: Reply): string {
     case "wait":
       if (reply.met) lines.push("It is there.");
       break;
+  }
+  if (look?.snapshot !== undefined) {
+    fromPage.push(String(look.snapshot));
+    if (look.truncated) lines.push("This is the first part of the page. browser_snapshot with max_chars gives more, browser_get one part.");
+  } else if (look) {
+    if (look.added) fromPage.push(`new on the page:\n${String(look.added)}`);
+    if (look.gone) fromPage.push(`no longer there:\n${String(look.gone)}${look.moreGone ? `\nand ${String(look.moreGone)} more lines` : ""}`);
+    if (look.truncated) lines.push("There is more that is new; browser_snapshot shows the whole page.");
+    if (!look.added && !look.gone) lines.push("Nothing on the page changed.");
   }
   if (fromPage.length) lines.push(wrapPageText(fromPage.join("\n")));
   return lines.join("\n") || "Done.";
