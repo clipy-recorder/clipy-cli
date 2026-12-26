@@ -104,6 +104,32 @@ export function askLine(
   });
 }
 
+/** Waits for Enter. False on Ctrl-C or Ctrl-D, and when `signal` ends the wait. */
+export function askEnter(
+  question: string,
+  input: NodeJS.ReadableStream,
+  opts: { output?: NodeJS.WritableStream; signal?: AbortSignal } = {},
+): Promise<boolean> {
+  const output = opts.output ?? process.stdout;
+  return new Promise((resolveEnter) => {
+    if (opts.signal?.aborted) return resolveEnter(false);
+    const rl = createInterface({ input, output, terminal: true });
+    let pressed = false;
+    const end = () => rl.close();
+    opts.signal?.addEventListener("abort", end, { once: true });
+    rl.on("SIGINT", end);
+    rl.on("close", () => {
+      opts.signal?.removeEventListener("abort", end);
+      if (!pressed) output.write("\n");
+      resolveEnter(pressed);
+    });
+    rl.question(question, () => {
+      pressed = true;
+      rl.close();
+    });
+  });
+}
+
 export const saidYes = (answer: string): boolean => /^y(es)?$/i.test(answer);
 
 // ---------------------------------------------------------------------------

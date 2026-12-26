@@ -26,7 +26,9 @@ and work only with an `ingest`-scoped key. With [`--local`](#local-mode-no-accou
 build the recording on your machine and upload nothing.
 
 ```bash
-npx @clipy/cli setup claude   # login + skill + MCP server, in one
+npx -y @clipy/cli@latest setup          # everything: the Clipy app, on-device speech and your coding agents, no account needed
+npx -y @clipy/cli@latest setup claude   # one agent, no app: login + skill + MCP server
+npm i -g @clipy/cli                     # the clipy command only
 ```
 
 What comes back from a headless recording ([`record`](#record)); the values here are illustrative:
@@ -89,16 +91,41 @@ Clipy library, where agents search them through the MCP server. Details in
 
 ## Setup
 
-Wiring up a coding agent? One command signs you in, installs the Clipy skill, and
+| Command | What it installs | Account |
+| --- | --- | --- |
+| `npx -y @clipy/cli@latest setup` | Everything: the Clipy desktop app, the `clipy` command, ffmpeg, on-device speech, and the plugins or skill of every coding agent found. `--no-app` leaves the app out | Not needed |
+| `npx -y @clipy/cli@latest setup claude` | One agent's connection: the Clipy skill and MCP server, plus the plugins in Claude Code. No app | Signs you in |
+| `npm i -g @clipy/cli` | The `clipy` command only | Not needed for `--local` |
+
+**Everything, with one command.** No account needed:
+
+```bash
+npx -y @clipy/cli@latest setup
+```
+
+It lists what it will install, waits for Enter, and then sets up the Clipy desktop app (macOS 13+,
+Windows 10+, Linux x86_64), the `clipy` command, ffmpeg, on-device speech, and every coding agent it
+finds: the Clipy skill, plus `/record`, `/watch` and the Record with Clipy button in Claude Code. It
+ends with your first show and tell: record your screen, press Enter, and Claude Code or Codex opens
+with the recording. The app is checked against Clipy's updater signature before anything runs.
+
+| Flag | What it does |
+| --- | --- |
+| `--no-app` | Leaves out the Clipy desktop app |
+| `--yes` | Skips the question, for scripts and for an agent you asked to run it |
+| `--no-record` | Leaves out the first show and tell |
+| `--undo` | Removes what setup installed, and nothing that was there before |
+| `--json` | With `--yes`: one JSON object with the outcome of each step |
+
+**One agent, with your Clipy account.** Wiring up a coding agent? One command signs you in, installs the Clipy skill, and
 registers the MCP server in that agent's own config:
 
 ```bash
 clipy setup claude   # or: codex · cursor · windsurf · opencode
 ```
 
-Omit the agent name and it detects the one it's running inside. Re-running is safe: it
-merges into your MCP config rather than replacing it, and never touches an agent you
-didn't name. Restart the agent afterwards — MCP servers are read at startup.
+Re-running is safe: it merges into your MCP config rather than replacing it, and never
+touches an agent you didn't name. Restart the agent afterwards — MCP servers are read at startup.
 
 Or let your agent do it: paste the explicit authorization below into Claude Code,
 Codex, Cursor, Windsurf, or OpenCode. It authorizes only Clipy's global CLI install
@@ -1043,7 +1070,9 @@ clipy session stop
   It needs `Xvfb` (`sudo apt install xvfb`); with `picom` or `xcompmgr` installed,
   Clipy also starts a compositor on it so covered windows record in full.
 - `--x-display :N` records any other X display, for example one your harness
-  already runs.
+  already runs. On t3os, where each agent has a private screen, the open-source
+  [agent-recorder](https://github.com/clipy-recorder/clipy/tree/main/plugins/agent-recorder)
+  plugin finds that screen and hands you a short video of the job.
 
 Linux screen recordings are silent; narrate with `clipy mark`. Wayland sessions
 only let an app read the real screen through the desktop's own consent dialog, so

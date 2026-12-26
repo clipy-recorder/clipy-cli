@@ -293,8 +293,8 @@ async function fetchText(url: URL, opts: LoomFetchOptions | undefined): Promise<
 /**
  * Loom's own transcript for a public share link, or null when it has none.
  *
- * Verified across 191 production videos: 84% return one, 16% genuinely have no
- * transcript recorded — so null is an ordinary answer here, not a malfunction.
+ * Some videos genuinely have no transcript recorded, so null is an ordinary
+ * answer here, not a malfunction.
  *
  * WebVTT is preferred over the phrase JSON because its cues carry a real END
  * time. The phrase JSON only has a start, so its segment boundaries have to be

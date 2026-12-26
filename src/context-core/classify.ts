@@ -2,9 +2,8 @@
 /**
  * Deterministic transcript-sufficiency classifier.
  *
- * Every signal here comes from docs/research/2026-07-27-video-transcript-
- * sufficiency-study.md: 16 real YouTube videos scored by hand, whose core
- * finding is that genre does not predict whether a transcript stands alone —
+ * Every signal here comes from a study of 16 real YouTube videos scored by
+ * hand, whose core finding is that genre does not predict whether a transcript stands alone —
  * *verbalization discipline* does. A speaker who dictates values, commands and
  * code aloud produces a self-sufficient transcript; one who defers to the
  * screen ("copy this", "the guide is in the description") does not. Both are

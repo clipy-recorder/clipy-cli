@@ -95,7 +95,7 @@ export class SpeechEngineInstallError extends Error {
   }
 }
 
-interface Command {
+export interface Command {
   cmd: string;
   args: string[];
   shell: boolean;
@@ -145,7 +145,7 @@ function run(command: Command, args: string[], cwd: string, env: NodeJS.ProcessE
 }
 
 /** npm settings from a parent `npm exec`/`pnpm dlx` that would send the install elsewhere. */
-function installEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+export function installEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out = { ...env };
   for (const key of Object.keys(out)) {
     if (/^npm_config_(global|location|prefix)$/i.test(key)) delete out[key];
