@@ -18,7 +18,7 @@ import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, posix, win32 } from "node:path";
 
 export const SPEECH_ENGINE_PACKAGE = "sherpa-onnx-node";
 /** Exact version: the platform packages it pulls in (sherpa-onnx-darwin-arm64 and so on) follow it. */
@@ -48,12 +48,33 @@ export interface SpeechEngine {
 }
 
 /** `<cache>/clipy-local/speech-engine`, beside the speech models. */
-export function speechEngineRoot(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, home = homedir()): string {
+export function speechEngineRoot(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  home = homedir(),
+): string {
   const override = env[SPEECH_ENGINE_DIR_ENV]?.trim();
   if (override) return override;
-  if (platform === "win32") return join(env.LOCALAPPDATA || join(home, "AppData", "Local"), "clipy-local", "speech-engine");
-  if (platform === "darwin") return join(home, "Library", "Caches", "clipy-local", "speech-engine");
-  return join(env.XDG_CACHE_HOME || join(home, ".cache"), "clipy-local", "speech-engine");
+
+  const path = platform === "win32" ? win32 : posix;
+
+  if (platform === "win32") {
+    return path.join(
+      env.LOCALAPPDATA || path.join(home, "AppData", "Local"),
+      "clipy-local",
+      "speech-engine",
+    );
+  }
+
+  if (platform === "darwin") {
+    return path.join(home, "Library", "Caches", "clipy-local", "speech-engine");
+  }
+
+  return path.join(
+    env.XDG_CACHE_HOME || path.join(home, ".cache"),
+    "clipy-local",
+    "speech-engine",
+  );
 }
 
 export function speechEngineDir(root = speechEngineRoot()): string {

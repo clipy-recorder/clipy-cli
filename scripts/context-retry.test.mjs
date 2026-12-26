@@ -6,23 +6,50 @@
  * same answer — and retrying a bot check actively harms their IP reputation.
  */
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 const here = dirname(fileURLToPath(import.meta.url));
-const { classifyFailure, isRetriable, retryNotice, RETRY_BACKOFF_MS, MAX_ATTEMPTS, TOKEN_FREE_CLIENT_ARGS, PROGRESSIVE_FALLBACK, BASELINE_DOWNLOAD_ARGS, looksLikeStaleBinary } =
-  await import(pathToFileURL(join(here, "..", "dist", "context", "retry.js")));
+const {
+  classifyFailure,
+  isRetriable,
+  retryNotice,
+  RETRY_BACKOFF_MS,
+  MAX_ATTEMPTS,
+  TOKEN_FREE_CLIENT_ARGS,
+  PROGRESSIVE_FALLBACK,
+  BASELINE_DOWNLOAD_ARGS,
+  looksLikeStaleBinary,
+} = await import(
+  pathToFileURL(join(here, "..", "dist", "context", "retry.js"))
+);
 
 // --- forbidden: retry AND earn the client escalation ----------------------
 
 // The exact line from the owner's failed run.
-const OWNER_403 = "ERROR: unable to download video data: HTTP Error 403: Forbidden";
+const OWNER_403 =
+  "ERROR: unable to download video data: HTTP Error 403: Forbidden";
 assert.equal(classifyFailure(OWNER_403), "forbidden");
-assert.equal(classifyFailure("ERROR: fragment 1 not found, unable to continue\nHTTP Error 403: Forbidden"), "forbidden");
-assert.equal(classifyFailure("WARNING: something\nERROR: 403 Forbidden"), "forbidden");
+assert.equal(
+  classifyFailure(
+    "ERROR: fragment 1 not found, unable to continue\nHTTP Error 403: Forbidden",
+  ),
+  "forbidden",
+);
+assert.equal(
+  classifyFailure("WARNING: something\nERROR: 403 Forbidden"),
+  "forbidden",
+);
 
 // --- transient: retry, but a different client would not help --------------
 
@@ -37,7 +64,11 @@ for (const stderr of [
   "ERROR: Temporary failure in name resolution",
   "ERROR: Remote end closed connection without response",
 ]) {
-  assert.equal(classifyFailure(stderr), "transient", `should be transient: ${stderr}`);
+  assert.equal(
+    classifyFailure(stderr),
+    "transient",
+    `should be transient: ${stderr}`,
+  );
 }
 
 // --- fatal: the video is what it is ---------------------------------------
@@ -59,14 +90,23 @@ for (const stderr of [
 
 assert.equal(isRetriable("forbidden"), true);
 assert.equal(isRetriable("transient"), true);
-assert.equal(isRetriable("fatal"), false, "a fatal failure must not be retried");
+assert.equal(
+  isRetriable("fatal"),
+  false,
+  "a fatal failure must not be retried",
+);
 
 // A bot check or an unavailable video wearing a 403 mask is still fatal: the
 // fatal markers are checked BEFORE the 403 test, because retrying a bot check
 // burns the user's IP reputation for nothing.
-assert.equal(classifyFailure("ERROR: Video unavailable\nHTTP Error 403: Forbidden"), "fatal");
 assert.equal(
-  classifyFailure("ERROR: Sign in to confirm you're not a bot. HTTP Error 403: Forbidden"),
+  classifyFailure("ERROR: Video unavailable\nHTTP Error 403: Forbidden"),
+  "fatal",
+);
+assert.equal(
+  classifyFailure(
+    "ERROR: Sign in to confirm you're not a bot. HTTP Error 403: Forbidden",
+  ),
   "fatal",
 );
 
@@ -77,33 +117,65 @@ assert.equal(
   "Download blocked (HTTP 403) — retrying (2/3)…",
   "the 403 notice must name the cause and the attempt count",
 );
-assert.match(retryNotice("ERROR: HTTP Error 500: Internal Server Error", "transient", 3, 3), /^Download failed \(HTTP Error 500/);
+assert.match(
+  retryNotice(
+    "ERROR: HTTP Error 500: Internal Server Error",
+    "transient",
+    3,
+    3,
+  ),
+  /^Download failed \(HTTP Error 500/,
+);
 assert.ok(
-  !retryNotice("ERROR: HTTP Error 500: boom", "transient", 2, 3).includes("ERROR:"),
+  !retryNotice("ERROR: HTTP Error 500: boom", "transient", 2, 3).includes(
+    "ERROR:",
+  ),
   "the raw ERROR: prefix is noise in a user-facing line",
 );
 
 // --- the shape the retry loop depends on ----------------------------------
 
 assert.equal(MAX_ATTEMPTS, 3);
-assert.deepEqual(RETRY_BACKOFF_MS, [3000, 8000], "backoff must cover the gaps between 3 attempts");
+assert.deepEqual(
+  RETRY_BACKOFF_MS,
+  [3000, 8000],
+  "backoff must cover the gaps between 3 attempts",
+);
 assert.equal(RETRY_BACKOFF_MS.length, MAX_ATTEMPTS - 1);
 
 // The client ladder must stay token-free. `android` and `ios` are PO-token
 // gated and are NOT in yt-dlp's defaults, so falling back to them moves away
 // from the token-free clients rather than toward them.
-const clientArg = TOKEN_FREE_CLIENT_ARGS[TOKEN_FREE_CLIENT_ARGS.indexOf("--extractor-args") + 1];
+const clientArg =
+  TOKEN_FREE_CLIENT_ARGS[
+    TOKEN_FREE_CLIENT_ARGS.indexOf("--extractor-args") + 1
+  ];
 assert.match(clientArg, /^youtube:player_client=/);
 const clients = clientArg.split("=")[1].split(",");
 assert.deepEqual(clients, ["tv", "android_vr", "web_embedded"]);
 for (const gated of ["android", "ios", "web_safari", "mweb"]) {
-  assert.ok(!clients.includes(gated), `${gated} needs a PO token — it must not be in the fallback ladder`);
+  assert.ok(
+    !clients.includes(gated),
+    `${gated} needs a PO token — it must not be in the fallback ladder`,
+  );
 }
-assert.match(PROGRESSIVE_FALLBACK.format, /18/, "the progressive fallback must accept format 18");
+assert.match(
+  PROGRESSIVE_FALLBACK.format,
+  /18/,
+  "the progressive fallback must accept format 18",
+);
 
 // Concurrency stays at 1: raising it is the fastest way to get an IP throttled.
-assert.equal(BASELINE_DOWNLOAD_ARGS[BASELINE_DOWNLOAD_ARGS.indexOf("--concurrent-fragments") + 1], "1");
-assert.ok(BASELINE_DOWNLOAD_ARGS.includes("--extractor-retries"), "yt-dlp should retry in-process too");
+assert.equal(
+  BASELINE_DOWNLOAD_ARGS[
+    BASELINE_DOWNLOAD_ARGS.indexOf("--concurrent-fragments") + 1
+  ],
+  "1",
+);
+assert.ok(
+  BASELINE_DOWNLOAD_ARGS.includes("--extractor-retries"),
+  "yt-dlp should retry in-process too",
+);
 
 // --- stale binary vs transient 403 ---------------------------------------
 
@@ -117,33 +189,49 @@ for (const stderr of [
   "WARNING: n challenge solving failed",
   "WARNING: YouTube is forcing SABR streaming for this client",
 ]) {
-  assert.equal(looksLikeStaleBinary(stderr), true, `should read as a stale binary: ${stderr}`);
+  assert.equal(
+    looksLikeStaleBinary(stderr),
+    true,
+    `should read as a stale binary: ${stderr}`,
+  );
 }
 for (const stderr of [
   "ERROR: unable to download video data: HTTP Error 403: Forbidden",
   "ERROR: HTTP Error 429: Too Many Requests",
   "ERROR: Video unavailable. This video is private",
 ]) {
-  assert.equal(looksLikeStaleBinary(stderr), false, `should NOT blame the binary: ${stderr}`);
+  assert.equal(
+    looksLikeStaleBinary(stderr),
+    false,
+    `should NOT blame the binary: ${stderr}`,
+  );
 }
 
 // --- the loop itself, against a stub yt-dlp -------------------------------
+
+const dir = mkdtempSync(join(tmpdir(), "clipy-retry-"));
+
+const originalSpawn = childProcess.spawn;
+
+childProcess.spawn = function (command, args = [], options) {
+  const commandPath = String(command);
+
+  if (commandPath.startsWith(dir) && commandPath.includes("yt-dlp-")) {
+    return originalSpawn(process.execPath, [commandPath, ...args], options);
+  }
+
+  return originalSpawn(command, args, options);
+};
+
+syncBuiltinESMExports();
 
 const { borrowYoutubeVideo } = await import(
   pathToFileURL(join(here, "..", "dist", "context", "videoFetch.js"))
 );
 
-const dir = mkdtempSync(join(tmpdir(), "clipy-retry-"));
-
-/**
- * A stub that fails `failures` times before writing a file, so the loop's
- * behaviour is observable without a network. It counts its own invocations in
- * a sidecar file because each call is a fresh process.
- */
 function makeStub(name, script) {
-  const bin = join(dir, name);
-  writeFileSync(bin, `#!/usr/bin/env node\n${script}\n`);
-  chmodSync(bin, 0o755);
+  const bin = join(dir, `${name}.cjs`);
+  writeFileSync(bin, `${script}\n`);
   return bin;
 }
 
@@ -172,17 +260,33 @@ const flakyLog = join(dir, "flaky.log");
 writeFileSync(flakyLog, "");
 process.env.STUB_LOG = flakyLog;
 const borrowed = await borrowYoutubeVideo({
-  ytDlpBin: flaky, url: "https://www.youtube.com/watch?v=77FB-LS0Bjk", durationMs: 60_000, notify,
+  ytDlpBin: flaky,
+  url: "https://www.youtube.com/watch?v=77FB-LS0Bjk",
+  durationMs: 60_000,
+  notify,
 });
-assert.ok(existsSync(borrowed.path), "a transient 403 must not lose the download");
-assert.equal(readFileSync(flakyLog, "utf8").trim().split("\n").length, 3, "expected 3 attempts");
+assert.ok(
+  existsSync(borrowed.path),
+  "a transient 403 must not lose the download",
+);
+assert.equal(
+  readFileSync(flakyLog, "utf8").trim().split("\n").length,
+  3,
+  "expected 3 attempts",
+);
 assert.deepEqual(
   notes.filter((n) => n.includes("retrying")),
-  ["Download blocked (HTTP 403) — retrying (2/3)…", "Download blocked (HTTP 403) — retrying (3/3)…"],
+  [
+    "Download blocked (HTTP 403) — retrying (2/3)…",
+    "Download blocked (HTTP 403) — retrying (3/3)…",
+  ],
   "both retries must be narrated",
 );
 borrowed.release();
-assert.ok(!existsSync(borrowed.path), "the borrowed copy must still be deleted on release");
+assert.ok(
+  !existsSync(borrowed.path),
+  "the borrowed copy must still be deleted on release",
+);
 
 // A private video must fail on the FIRST attempt.
 const privateStub = makeStub(
@@ -196,7 +300,12 @@ const privateLog = join(dir, "private.log");
 writeFileSync(privateLog, "");
 process.env.STUB_LOG = privateLog;
 await assert.rejects(
-  borrowYoutubeVideo({ ytDlpBin: privateStub, url: "https://www.youtube.com/watch?v=x", durationMs: 60_000, notify: () => {} }),
+  borrowYoutubeVideo({
+    ytDlpBin: privateStub,
+    url: "https://www.youtube.com/watch?v=x",
+    durationMs: 60_000,
+    notify: () => {},
+  }),
   /private/,
 );
 assert.equal(
@@ -205,7 +314,7 @@ assert.equal(
   "a fatal failure must not be retried",
 );
 
-// A 403 that never clears: 3 normal attempts, then the two escalation rungs.
+// A 403 thaconstt never clears: 3 normal attempts, then the two escalation rungs.
 const blocked = makeStub(
   "yt-dlp-blocked",
   `${COUNTER}
@@ -219,31 +328,55 @@ process.env.STUB_LOG = blockedLog;
 const blockedNotes = [];
 await assert.rejects(
   borrowYoutubeVideo({
-    ytDlpBin: blocked, url: "https://www.youtube.com/watch?v=x", durationMs: 60_000,
+    ytDlpBin: blocked,
+    url: "https://www.youtube.com/watch?v=x",
+    durationMs: 60_000,
     notify: (m) => blockedNotes.push(m),
   }),
   /403/,
 );
-const blockedCalls = readFileSync(blockedLog, "utf8").trim().split("\n").map((l) => JSON.parse(l));
-assert.equal(blockedCalls.length, MAX_ATTEMPTS + 2, "a persistent 403 earns both escalation rungs");
+const blockedCalls = readFileSync(blockedLog, "utf8")
+  .trim()
+  .split("\n")
+  .map((l) => JSON.parse(l));
+assert.equal(
+  blockedCalls.length,
+  MAX_ATTEMPTS + 2,
+  "a persistent 403 earns both escalation rungs",
+);
 
 const clientOf = (call) => {
   const i = call.indexOf("--extractor-args");
   return i === -1 ? null : call[i + 1];
 };
 for (const call of blockedCalls.slice(0, MAX_ATTEMPTS)) {
-  assert.equal(clientOf(call), null, "the first attempts must use yt-dlp's own default clients");
+  assert.equal(
+    clientOf(call),
+    null,
+    "the first attempts must use yt-dlp's own default clients",
+  );
 }
-assert.equal(clientOf(blockedCalls[MAX_ATTEMPTS]), "youtube:player_client=tv,android_vr,web_embedded");
-assert.equal(clientOf(blockedCalls[MAX_ATTEMPTS + 1]), "youtube:player_client=tv,android_vr");
 assert.equal(
-  blockedCalls[MAX_ATTEMPTS + 1][blockedCalls[MAX_ATTEMPTS + 1].indexOf("-f") + 1],
+  clientOf(blockedCalls[MAX_ATTEMPTS]),
+  "youtube:player_client=tv,android_vr,web_embedded",
+);
+assert.equal(
+  clientOf(blockedCalls[MAX_ATTEMPTS + 1]),
+  "youtube:player_client=tv,android_vr",
+);
+assert.equal(
+  blockedCalls[MAX_ATTEMPTS + 1][
+    blockedCalls[MAX_ATTEMPTS + 1].indexOf("-f") + 1
+  ],
   PROGRESSIVE_FALLBACK.format,
   "the last rung must relax the format selection, not just the client",
 );
 // Every attempt carries the baseline hardening.
 for (const call of blockedCalls) {
-  assert.ok(call.includes("--extractor-retries"), "baseline retry args missing from an attempt");
+  assert.ok(
+    call.includes("--extractor-retries"),
+    "baseline retry args missing from an attempt",
+  );
   assert.equal(call[call.indexOf("--concurrent-fragments") + 1], "1");
 }
 assert.ok(
@@ -271,7 +404,12 @@ const escLog = join(dir, "esc.log");
 writeFileSync(escLog, "");
 process.env.STUB_LOG = escLog;
 await assert.rejects(
-  borrowYoutubeVideo({ ytDlpBin: fatalOnEscalation, url: "https://www.youtube.com/watch?v=x", durationMs: 60_000, notify: () => {} }),
+  borrowYoutubeVideo({
+    ytDlpBin: fatalOnEscalation,
+    url: "https://www.youtube.com/watch?v=x",
+    durationMs: 60_000,
+    notify: () => {},
+  }),
   /private/,
 );
 assert.equal(
@@ -282,4 +420,6 @@ assert.equal(
 
 rmSync(dir, { recursive: true, force: true });
 
-process.stdout.write("✓ download retry ladder: 403 → 3 retries → token-free clients → progressive; fatal stops at once\n");
+process.stdout.write(
+  "✓ download retry ladder: 403 → 3 retries → token-free clients → progressive; fatal stops at once\n",
+);
