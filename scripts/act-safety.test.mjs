@@ -5,7 +5,9 @@
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { classify, CONFIRM_TITLE, DEFAULT_LIMITS, enforceMode, RISK_WORDS, RISK_WORDS_PLAIN } from "../dist/act/safety.js";
+import {
+  classify, CONFIRM_TITLE, DEFAULT_LIMITS, DIALOG_WORDS, DIALOG_WORDS_PLAIN, enforceMode, RISK_WORDS, RISK_WORDS_PLAIN,
+} from "../dist/act/safety.js";
 
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/act-safety-cases.json", import.meta.url), "utf8"));
 const failures = [];
@@ -22,6 +24,8 @@ assert.equal(fixture.confirmTitle, CONFIRM_TITLE);
 assert.deepEqual(fixture.limits, { ...DEFAULT_LIMITS });
 assert.deepEqual(fixture.words, RISK_WORDS, "the word lists in the fixture and in safety.ts must match");
 assert.deepEqual(fixture.wordsPlain, RISK_WORDS_PLAIN);
+assert.deepEqual(fixture.dialogWords, DIALOG_WORDS);
+assert.deepEqual(fixture.dialogWordsPlain, DIALOG_WORDS_PLAIN);
 assert.deepEqual(fixture.kindOrder, Object.keys(RISK_WORDS));
 
 const ids = new Set();
@@ -44,6 +48,14 @@ for (const lists of [fixture.words, fixture.wordsPlain]) {
         failures.push(`word "${word}" is listed under ${kind} but read as ${got.kind}`);
       }
     }
+  }
+}
+// In a dialog every one of these makes a button that agrees ask.
+for (const lists of [fixture.words, fixture.wordsPlain, fixture.dialogWords, fixture.dialogWordsPlain]) {
+  for (const word of Object.values(lists).flat()) {
+    const inDialog = (name) => classify({ type: "click" }, { app: "Example", role: "button", name, dialog: `Example: ${word}?` });
+    if (inDialog("OK").risk !== "confirm") failures.push(`"${word}" in a dialog did not ask`);
+    if (inDialog("Cancel").risk !== "none") failures.push(`cancel asked for "${word}" in a dialog`);
   }
 }
 for (const m of fixture.modes) {

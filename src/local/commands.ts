@@ -362,6 +362,25 @@ export async function prepareLocalTake(
 }
 
 /**
+ * For `clipy meet join --answer`: transcription that works now, or an error
+ * that says what to set up. A take can go on without a transcript; answering
+ * questions about a meeting cannot.
+ */
+export async function requireTranscription(env: LocalEnv, json: boolean): Promise<LocalConfig> {
+  const config = env.deps().loadConfig();
+  if (config.transcription.kind === "none") {
+    throw new Error("transcription is turned off. Turn it on with clipy local setup --transcribe local-english (on this machine) or --transcribe <provider> --transcribe-key -");
+  }
+  const ffmpeg = await ffmpegPath(env.deps);
+  if (!ffmpeg) throw new Error("ffmpeg was not found");
+  await ensureSpeechForTake(config, env, { json, ffmpeg });
+  if (config.transcription.kind === "local" && !env.deps().modelStatus(config.transcription.model).installed) {
+    throw new Error(`the ${config.transcription.model} speech model is not installed. ${missingModelFix(config.transcription.model)}`);
+  }
+  return config;
+}
+
+/**
  * On-device transcription needs a downloaded model and the engine that runs
  * it. Whatever is missing is asked for here, in one question, before anything
  * is recorded. Without the model and without a yes (no terminal, --json, or a

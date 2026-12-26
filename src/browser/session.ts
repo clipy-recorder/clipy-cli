@@ -16,7 +16,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { oneLine, Run, type RunStep, type StepConfirmed, type StepVerdict } from "../act/run.js";
 import {
-  classify, DEFAULT_LIMITS, enforceMode, isActMode, parseKeys, type ActAction, type ActMode, type ActTarget,
+  classify, DEFAULT_LIMITS, enforceMode, isActMode, looksLikeSecret, parseKeys, type ActAction, type ActMode, type ActTarget,
 } from "../act/safety.js";
 import { CdpConnection } from "../cdpClient.js";
 import {
@@ -28,7 +28,7 @@ import type { Ask, Question } from "./confirm.js";
 import { clickParts, judge, normalizeUrl, pageAllowed, sameTarget, toTarget, type Judged } from "./gate.js";
 import { keyEvent } from "./keys.js";
 import { ScreencastRecorder, type RecordingResult } from "./recorder.js";
-import { flat } from "./snapshot.js";
+import { firstLines, flat, pageChanges, type Rendered } from "./snapshot.js";
 import { checkWords, describeWhere, byName, type Replay, type Where } from "../qa/script.js";
 import { BrowserError, CLICKABLE, Tab, type Described, type Found } from "./tab.js";
 
@@ -37,7 +37,7 @@ export { BrowserError } from "./tab.js";
 const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 /** A session nobody has used for this long is saved and ended. */
 const IDLE_MS = 15 * 60_000;
-/** How long the target is outlined before the click, so the video shows it. */
+/** How long the video shows the outline around the target before the click. */
 const SHOW_TARGET_MS = 350;
 const DIALOG_ANSWER = "answer it with `clipy browser dialog accept` or `dismiss`";
 
@@ -70,12 +70,13 @@ interface Ref {
   tab: Tab;
   role: string;
   name: string;
+  state: string;
 }
 
 interface Target {
   found: Found;
   /** What the snapshot said, when a ref was used. */
-  seen: { role: string; name: string } | null;
+  seen: { role: string; name: string; state: string } | null;
   /** The selector, when one was used. */
   css?: string;
 }
@@ -321,6 +322,7 @@ export class BrowserSession {
     if (!pageAllowed(url)) throw new BrowserError("page_not_allowed", "this tab is not on a web page; open an http or https address");
     switch (command) {
       case "snapshot": return this.snapshot(args);
+      case "look": return this.look();
       case "get": return this.get(args);
       case "screenshot": return this.screenshot(args);
       case "wait": return this.wait(args);
@@ -391,7 +393,7 @@ export class BrowserSession {
     /** Needs a point on the page that really hits the element. */
     pointer?: boolean;
     /** `verdict` in the answer goes to the log: "confirmed" only when Clipy looked and it took. */
-    perform: (d: Described | null, point: { x: number; y: number } | null) => Promise<(Reply & { verdict?: StepVerdict }) | void>;
+    perform: (d: Described | null, point: { x: number; y: number } | null) => Promise<(Reply & { verdict?: StepVerdict; settled?: { loaded: boolean; waiting?: boolean } }) | void>;
     log?: string;
     /** How `clipy qa` does this again. The element is added here. */
     replay?: Replay;
@@ -403,6 +405,11 @@ export class BrowserSession {
     let d = job.target ? await this.active.describe(job.target.found) : null;
     if (d && job.target?.seen && (d.role !== job.target.seen.role || d.name !== job.target.seen.name)) {
       throw this.changed(`${job.target.seen.role} "${flat(job.target.seen.name, 60)}"`, `${d.role} "${flat(d.name, 60)}"`);
+    }
+    // A click would turn back what was turned since.
+    if (d && job.target?.seen && job.action.type === "click" && d.state !== job.target.seen.state) {
+      const set = (state: string) => `${d!.role} "${flat(d!.name, 60)}" (${state === "true" ? "on" : state === "false" ? "off" : state || "not a switch"})`;
+      throw this.changed(set(job.target.seen.state), set(d.state));
     }
     if (d) job.check?.(d);
     const place = d ? toTarget(d) : job.place ?? null;
@@ -460,6 +467,8 @@ export class BrowserSession {
     const before = new Set(this.tabs);
     let step: RunStep;
     let extra: Reply;
+    let done = Date.now();
+    let already: Awaited<ReturnType<Tab["settle"]>> | undefined;
     try {
       let point: Awaited<ReturnType<Tab["clickPoint"]>> | null = null;
       if (job.target && job.pointer) {
@@ -467,7 +476,7 @@ export class BrowserSession {
         point = await this.active.clickPoint(job.target.found);
         if (this.recorder && !passive) {
           await this.active.showTarget(point);
-          await sleep(SHOW_TARGET_MS);
+          await this.recorder.hold(SHOW_TARGET_MS);
           await this.active.hideTarget();
         }
         if (!passive) {
@@ -483,26 +492,31 @@ export class BrowserSession {
       if (this.interrupted.signal.aborted && !passive) throw new BrowserError("no_session", "this session is ending, so nothing was done");
       if (!UNTOUCHING.has(job.action.type)) await this.active.use();
       const at = this.at();
-      const { verdict: seen = "unverifiable", ...rest } = (await job.perform(d, point)) ?? {};
-      extra = rest;
+      done = Date.now();
+      const { verdict: seen = "unverifiable", settled, ...rest } = (await job.perform(d, point)) ?? {};
+      // The page took something else than it was given.
+      extra = seen === "partial" ? { ...rest, partial: true } : rest;
+      already = settled;
       step = log(true, seen, confirmed, undefined, at);
     } catch (error) {
       log(false, "failed", confirmed, flat(error instanceof Error ? error.message : String(error), 300));
       throw error;
     }
-    return { done: true, step: step.n, ...extra, ...(await this.aftermath(step, before)) };
+    return { done: true, step: step.n, ...extra, ...(await this.aftermath(step, before, done, already)) };
   }
 
   /** What the command led to: a loaded page, a new tab, a question from the page. */
-  private async aftermath(step: RunStep, before: Set<Tab>): Promise<Reply> {
+  private async aftermath(step: RunStep, before: Set<Tab>, since: number, settled?: Awaited<ReturnType<Tab["settle"]>>): Promise<Reply> {
     const from = this.active;
-    const { loaded } = await this.active.settle();
+    const { loaded, waiting } = settled ?? (await this.active.settle(10_000, since));
     await this.adopting;
     const out: Reply = {};
     const opened = this.tabs.filter((tab) => !before.has(tab) && !tab.closed);
     if (opened.length) {
       const tab = opened[opened.length - 1];
       await this.switchTo(tab);
+      // A tab a page opens is empty for a moment.
+      for (let n = 0; n < 20 && !tab.closed && (await tab.url().catch(() => "")) === "about:blank"; n++) await sleep(50);
       await tab.settle();
       out.newTab = tab.id;
     } else if (this.active.closed) {
@@ -519,11 +533,23 @@ export class BrowserSession {
       out.dialog = { type: tab.dialog.type, message: flat(tab.dialog.message, 400), next: DIALOG_ANSWER };
       this.savePicture(step.n, this.recorder?.latestFrame() ?? null);
     } else {
-      if (!loaded) out.stillLoading = true;
-      if (this.recorder) this.savePicture(step.n, await tab.screenshot({ format: "jpeg" }).catch(() => this.recorder?.latestFrame() ?? null));
+      if (!loaded || waiting) out.stillLoading = true;
+      if (this.recorder) {
+        this.savePicture(step.n, await tab.screenshot({ format: "jpeg" }).catch(() => this.recorder?.latestFrame() ?? null));
+        if (tab.stillLoading) void this.betterPicture(step.n, tab);
+      }
     }
     out.page = await this.page();
     return out;
+  }
+
+  /** Takes a step's picture again once the page's own pictures are there, if nothing else was done meanwhile. */
+  private async betterPicture(n: number, tab: Tab): Promise<void> {
+    const actions = this.actions;
+    const same = () => !this.ended && !this.personHasIt && this.actions === actions && this.active === tab;
+    if (!(await tab.loadedFully(8_000)) || !same()) return;
+    const jpeg = await tab.screenshot({ format: "jpeg" }).catch(() => null);
+    if (same()) this.savePicture(n, jpeg);
   }
 
   private savePicture(n: number, jpeg: Buffer | null): void {
@@ -564,7 +590,7 @@ export class BrowserSession {
   // Finding the target of a command
   // -------------------------------------------------------------------------
 
-  private refFor(found: Found, role: string, name: string): string {
+  private refFor(found: Found, role: string, name: string, state: string): string {
     const { frame } = found;
     const key = `${this.active.id}:${frame.id}:${frame.loaderId}:${found.backendNodeId}`;
     let id = this.refIds.get(key);
@@ -572,7 +598,7 @@ export class BrowserSession {
       id = `e${this.nextRef++}`;
       this.refIds.set(key, id);
     }
-    this.refs.set(id, { found, tab: this.active, role, name });
+    this.refs.set(id, { found, tab: this.active, role, name, state });
     return `@${id}`;
   }
 
@@ -585,7 +611,14 @@ export class BrowserSession {
       const ref = this.refs.get(asRef[1]);
       if (!ref) throw new BrowserError("stale_ref", `there is no ${wanted}; take a new snapshot`);
       if (ref.tab !== this.active) throw new BrowserError("other_tab", `${wanted} is on tab ${ref.tab.id}; switch with \`clipy browser tabs switch ${ref.tab.id}\``);
-      return { found: ref.found, seen: { role: ref.role, name: ref.name } };
+      return { found: ref.found, seen: { role: ref.role, name: ref.name, state: ref.state } };
+    }
+    const named = byLine(wanted);
+    if (named) {
+      // It may still have to turn up.
+      const { ref } = await this.locate(named, TURN_UP_MS, toControl);
+      const one = this.refs.get(text(ref).slice(1))!;
+      return { found: one.found, seen: { role: one.role, name: one.name, state: one.state } };
     }
     const matches = await this.active.query(wanted, 20);
     const visible: Found[] = [];
@@ -624,7 +657,7 @@ export class BrowserSession {
       if (found && (on.nth || matches.length === 1)) {
         if (on.css && toControl) found = await this.active.controlOf(found);
         const d = await this.active.describe(found).catch(() => null);
-        if (d) return { ref: this.refFor(found, d.role, d.name) };
+        if (d) return { ref: this.refFor(found, d.role, d.name, d.state) };
         if (Date.now() >= until) throw new BrowserError("stale_ref", `${describeWhere(on)} changed while it was being read`);
       }
       if (this.active.dialog) throw new BrowserError("dialog_open", `the page is asking: ${JSON.stringify(flat(this.active.dialog.message, 300))}`);
@@ -665,9 +698,10 @@ export class BrowserSession {
         if (newTab) {
           await this.switchTo(await this.addTab(await this.newTarget()));
         }
+        const from = Date.now();
         await this.active.navigate(url);
-        const { loaded } = await this.active.settle(20_000);
-        return { verdict: loaded ? "confirmed" : "unverifiable" };
+        const settled = await this.active.settle(20_000, from);
+        return { verdict: settled.loaded ? "confirmed" : "unverifiable", settled };
       },
     }).then((reply) => {
       delete reply.newTab;
@@ -770,18 +804,49 @@ export class BrowserSession {
   // Reading
   // -------------------------------------------------------------------------
 
-  private hideValue = (field: ActTarget, value: string): boolean =>
-    classify({ type: "read" }, field).risk === "refuse" ||
-    // What only the person may have typed: keys, tokens, card numbers.
-    classify({ type: "type", text: value }, field).risk !== "none";
+  private hideValue = (field: ActTarget, value: string): boolean => {
+    if (classify({ type: "read" }, field).risk === "refuse" || looksLikeSecret(value)) return true;
+    // What only the person may have typed: keys, tokens, card numbers. A
+    // command is asked about too, and is no secret.
+    const typed = classify({ type: "type", text: value }, field);
+    return typed.risk !== "none" && typed.kind !== "run";
+  };
 
   private async snapshot(args: Args): Promise<Reply> {
     const maxChars = Math.min(200_000, Math.max(500, Number(args.maxChars) || 24_000));
-    const rendered = await this.active.snapshot(
-      { interactive: args.interactive === true, maxChars, hideValue: this.hideValue },
-      (found, role, name) => this.refFor(found, role, name),
-    );
+    const rendered = await this.render(args.interactive === true, maxChars);
+    if (args.interactive !== true) this.shown = rendered.truncated ? null : { page: await this.pageKey(), lines: rendered.text.split("\n") };
     return { page: await this.page(), snapshot: rendered.text, refs: rendered.refs, truncated: rendered.truncated };
+  }
+
+  private render(interactive: boolean, maxChars: number): Promise<Rendered> {
+    return this.active.snapshot({ interactive, maxChars, hideValue: this.hideValue }, (found, role, name, state) => this.refFor(found, role, name, state));
+  }
+
+  /** What the agent was last shown in full, line by line. */
+  private shown: { page: string; lines: string[] } | null = null;
+
+  private async pageKey(): Promise<string> {
+    return `${this.active.id}:${await this.active.document()}`;
+  }
+
+  /**
+   * The page after an action, so the agent does not have to ask: all of it when
+   * it is another page, else only the lines that are new or gone.
+   */
+  private async look(): Promise<Reply> {
+    const { text: all } = await this.render(false, MOST_LOOKED_AT);
+    const now = { page: await this.pageKey(), lines: all.split("\n") };
+    const before = this.shown;
+    this.shown = now;
+    const changes = before?.page === now.page ? pageChanges(before.lines, now.lines) : null;
+    if (!changes) {
+      const part = firstLines(now.lines, LOOK_CHARS);
+      return { snapshot: part.text, truncated: !part.all };
+    }
+    const added = firstLines(changes.added.map((line) => line.trim()), LOOK_CHARS);
+    const gone = firstLines(changes.gone.slice(0, 12).map((line) => line.trim()), 1_500);
+    return { added: added.text, truncated: !added.all, gone: gone.text, moreGone: Math.max(0, changes.gone.length - 12) };
   }
 
   private async get(args: Args): Promise<Reply> {
@@ -789,7 +854,8 @@ export class BrowserSession {
     const selector = text(args.target);
     if (what === "url") return { value: await this.active.url() };
     if (what === "title") return { value: await this.active.title() };
-    if (what === "count") return { value: (await this.active.query(selector, 1000)).length };
+    const named = byLine(selector);
+    if (what === "count") return { value: (named ? await this.matching(named) : await this.active.query(selector, 1000)).length };
     const limit = Math.min(200_000, Math.max(100, Number(args.maxChars) || 24_000));
     const cut = (value: unknown): Reply => {
       if (typeof value !== "string") return { value };
@@ -812,6 +878,8 @@ export class BrowserSession {
   }
 
   private async screenshot(args: Args): Promise<Reply> {
+    // Whoever asks for a picture wants the page's pictures in it.
+    await this.active.loadedFully(5_000);
     const png = await this.active.screenshot({ format: "png", full: args.full === true, unrecorded: !this.recorder || Boolean(this.recordingResult || this.recordingProblem) });
     const given = text(args.path);
     const path = given ? resolve(text(args.cwd) || process.cwd(), given) : join(this.run.framesDir, `screenshot-${Date.now()}.png`);
@@ -833,7 +901,7 @@ export class BrowserSession {
     const glob = text(args.url);
     const gone = args.gone === true;
     if (!selector && !words && !glob) {
-      const { loaded } = await this.active.settle(timeout);
+      const loaded = await this.active.loadedFully(timeout);
       return { loaded, page: await this.page() };
     }
     const pattern = glob ? globToRegExp(glob) : null;
@@ -846,7 +914,8 @@ export class BrowserSession {
         else if (words) met = (await this.active.bodyText(gone)).toLowerCase().includes(words.toLowerCase());
         else {
           const ref = /^@?(e\d+)$/.exec(selector);
-          const list = ref ? [(await this.find(selector)).found] : await this.active.query(selector, gone ? MOST_MATCHES : 5);
+          const named = byLine(selector);
+          const list = ref ? [(await this.find(selector)).found] : named ? await this.matching(named, gone) : await this.active.query(selector, gone ? MOST_MATCHES : 5);
           for (const found of list) if ((await this.active.describe(found)).visible) met = true;
         }
       } catch (error) {
@@ -883,6 +952,8 @@ export class BrowserSession {
       const target = await this.find(raw);
       const ref = this.refs.get(raw.slice(1))!;
       on = (await this.active.describe(target.found).then((d) => this.whereIs(target, d)).catch(() => null)) ?? { role: ref.role, name: ref.name };
+    } else if (byLine(raw)) {
+      on = byLine(raw)!;
     } else if (raw) {
       on = { css: raw };
       const target = await this.find(raw, false).catch(() => null);
@@ -1267,6 +1338,17 @@ const oneSpace = (s: string) => s.replace(/\s+/gu, " ").trim().toLowerCase();
 /** Looked through when a script names a control without its role. */
 /** The most elements looked at for one CSS selector. */
 const MOST_MATCHES = 500;
+/** `button "Save"`: a control as a snapshot shows it, without its ref. */
+const NAMED = /^([a-z]+) "([^"]*)"$/u;
+const byLine = (raw: string): Where | null => {
+  const line = NAMED.exec(raw.trim());
+  return line && NAMED_ROLES.includes(line[1]) ? { role: line[1], name: line[2] } : null;
+};
+/** How long a control that was named ahead has to turn up. */
+const TURN_UP_MS = 5_000;
+/** An answer with the page in it stays this short; `snapshot` gives more. */
+const LOOK_CHARS = 16_000;
+const MOST_LOOKED_AT = 200_000;
 const NAMED_ROLES = ["button", "link", "textbox", "searchbox", "combobox", "checkbox", "radio", "switch", "tab", "menuitem", "option", "listbox", "spinbutton", "slider", "heading", CLICKABLE];
 
 /** What leaves the page's own state alone. */

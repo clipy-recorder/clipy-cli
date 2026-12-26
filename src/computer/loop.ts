@@ -25,6 +25,8 @@ export interface LoopOptions {
   askPerson: ((question: string) => Promise<string | null>) | null;
   say: (text: string) => void;
   preview: boolean;
+  /** Ends the task at once. */
+  signal: AbortSignal;
   fetch?: typeof fetch;
 }
 
@@ -68,7 +70,7 @@ export async function runLoop(o: LoopOptions): Promise<LoopEnd> {
   let pictures = true;
 
   for (let turn = 0; turn < MAX_TURNS; turn++) {
-    if (session.stopped) return { ok: false, summary: `Stopped: ${session.stopped}` };
+    if (session.stopped || o.signal.aborted) return over(session);
     const seen = await view(session, window, pictures);
     if (seen.gone) window = null;
     // Only the newest look stays whole: old pictures and lists are out of date.
@@ -81,6 +83,7 @@ export async function runLoop(o: LoopOptions): Promise<LoopEnd> {
     let acted = false;
     /** False: the rest of this reply is not run. */
     const run = async (command: Command): Promise<boolean> => {
+      if (o.signal.aborted) return false;
       if (command.op === "say") {
         await session.note(command.text);
         o.say(command.text);
@@ -100,7 +103,7 @@ export async function runLoop(o: LoopOptions): Promise<LoopEnd> {
         return false;
       }
       if (command.op === "wait") {
-        results.push(await session.wait(command.ms));
+        results.push(await session.wait(command.ms, o.signal));
         return true;
       }
       if (command.op === "open") {
@@ -116,7 +119,7 @@ export async function runLoop(o: LoopOptions): Promise<LoopEnd> {
         results.push(request);
         return false;
       }
-      const outcome: ActOutcome = await session.act(request);
+      const outcome: ActOutcome = await session.act(request, o.signal);
       results.push(outcome.text);
       acted = true;
       if (outcome.opened.length > 0) window = outcome.opened[0];
@@ -130,7 +133,7 @@ export async function runLoop(o: LoopOptions): Promise<LoopEnd> {
       reply = await ask(o, messages, run);
       bad = 0;
     } catch (e) {
-      if (session.stopped) return { ok: false, summary: `Stopped: ${session.stopped}` };
+      if (session.stopped || o.signal.aborted) return over(session);
       if (e instanceof GrammarError) {
         bad += 1;
         if (bad >= MAX_BAD_TURNS) return { ok: false, summary: `The model did not write commands Clipy can read. Last line: ${e.message}` };
@@ -160,6 +163,8 @@ export async function runLoop(o: LoopOptions): Promise<LoopEnd> {
   }
   return { ok: false, summary: "The task took too many turns." };
 }
+
+const over = (session: ComputerSession): LoopEnd => ({ ok: false, summary: `Stopped: ${session.stopped ?? "the task was cancelled."}` });
 
 const LOOK = "--- now ---\n";
 
@@ -215,8 +220,8 @@ async function ask(o: LoopOptions, messages: Message[], run: (c: Command) => Pro
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(new Error("It took too long to answer.")), TURN_TIMEOUT_MS);
   const stop = () => abort.abort();
-  o.session.signal.addEventListener("abort", stop);
-  if (o.session.signal.aborted) stop();
+  o.signal.addEventListener("abort", stop);
+  if (o.signal.aborted) stop();
   try {
     const response = await (o.fetch ?? fetch)(`${o.endpoint.baseUrl.replace(/\/+$/u, "")}/chat/completions`, {
       method: "POST",
@@ -242,7 +247,7 @@ async function ask(o: LoopOptions, messages: Message[], run: (c: Command) => Pro
     return await stream(response, run, abort);
   } finally {
     clearTimeout(timer);
-    o.session.signal.removeEventListener("abort", stop);
+    o.signal.removeEventListener("abort", stop);
   }
 }
 

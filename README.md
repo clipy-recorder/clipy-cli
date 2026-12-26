@@ -342,8 +342,22 @@ one. To use a model of your own instead, name any OpenAI-compatible endpoint:
 clipy do "rename the first layer to Header" --base-url http://localhost:11434/v1 --model <model>
 ```
 
-`clipy computer connect` adds the same tools to an agent you already use. They are served by
-`clipy computer mcp`.
+`clipy computer connect` adds the same tools to an AI agent you already use. They are served by
+`clipy computer mcp`. Your agent can click step by step, or hand Clipy a whole task with
+`do_task`: one goal in words, and it gets back what was done, each step, and what is in front now.
+
+Whole tasks are done by your own `claude` or `codex` command, the one that matches the agent you
+connect when you have both. Choose another when you connect:
+
+```bash
+clipy computer connect claude --agent codex
+clipy computer connect cursor --base-url https://api.example.com/v1 --model <model> --api-key-env MY_KEY
+```
+
+Only the name of the key's variable is saved, never the key. A whole task runs in the same
+recording, asks you the same questions and shares the same limits as the single tools, and your
+agent cannot change who does it. For Codex, `connect` also sets `tool_timeout_sec = 900`, so a long
+task has time to finish.
 
 - **It asks you first.** Before anything is sent, deleted, bought, posted, closed or shared,
   a question appears on your screen (or in your agent's own window), and only your yes counts,
@@ -359,7 +373,8 @@ clipy do "rename the first layer to Header" --base-url http://localhost:11434/v1
   makes none, and `--screen` records the whole screen instead of the window in use. Typed text
   is stored as a length unless you pass `--keep-text`.
 
-What the agent sees in the windows it uses goes to the model it runs on, as with any agent.
+What the agent sees in the windows it uses goes to the model it runs on, as with any agent. For a
+whole task that is the model that does it, and your agent gets its report.
 With `--local`, a take made by the hosted Clipy app still sends Clipy the narration text, click
 labels and a sample of pointer and key events to pick the key moments and name the recording,
 and its soundtrack, which is silent here, when the app is set to transcribe with Clipy. Clipy Local sends nothing.
@@ -1067,6 +1082,40 @@ clipy meet join https://meet.google.com/abc-defg-hij --name "Shubh" --title "Wee
   `meeting` has `platform`, `endReason`, `durationMs`, `participants` and
   `speakers`. When nothing was recorded it prints `{ok: false, recorded: false,
   meeting}` and exits 1; with `--out`, `last-screen.png` shows what the bot saw.
+
+### Questions in the meeting chat (`--answer`)
+
+With `--answer`, anyone in the meeting can type a question in the chat, and the
+bot answers there from what was said so far:
+
+```bash
+clipy meet join https://meet.google.com/abc-defg-hij --name "Shubh" --answer
+```
+
+> **Bob:** @clipy what did we decide?
+> **Clipy Notetaker (Shubh):** To Bob: You decided to ship on Friday, and Ann writes the release notes.
+
+If it wasn't said yet, the bot says so. It takes one question at a time, six in
+five minutes. `@clipy stop` works as before and comes first.
+
+It is off unless you add the flag, because the meeting is then transcribed while
+it goes on. The bot's notice in the chat says so. What goes where:
+
+- **The sound** goes to the transcription from `clipy local setup`. By default that
+  is a model on this machine and the sound stays there; with a provider key it is
+  sent to that provider. Silence is not sent.
+- **The transcript and the question** go to the model provider from
+  `clipy local setup`, if you have one (Ollama and LM Studio keep them on this
+  machine). Otherwise they go to your own `claude` or `codex`, on your account,
+  started without any tools or files. `--agent claude|codex` and `--model <id>`
+  choose.
+- **The answers** are seen by everyone in the meeting, guests included.
+
+The bot prints both choices before it joins. If the transcription or the model is
+missing, it says what to set up and does not join. If one of them fails during the
+meeting, the recording goes on and the bot says in the chat that it can't answer.
+The live transcript is held in memory and is gone when the bot leaves. `meeting` in
+the `--json` output gets `questionsAnswered`.
 
 Setup:
 

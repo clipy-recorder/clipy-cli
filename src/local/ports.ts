@@ -39,6 +39,8 @@ export interface TranscribeOptions {
   signal?: AbortSignal;
   modelDir?: string;
   onProgress?: (p: { stage: "extract" | "download" | "transcribe"; fraction: number }) => void;
+  /** CPU threads for on-device transcription; up to half the cores (at most 4) when absent. */
+  threads?: number;
   /** The sherpa-onnx-node entry file for on-device transcription (see speechEngine.ts). */
   speechEngine?: string;
 }

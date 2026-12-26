@@ -58,6 +58,14 @@ export function axProp(node: AxNode, name: string): unknown {
   return node.properties?.find((p) => p.name === name)?.value?.value;
 }
 
+/** Which way a checkbox, switch or toggle button is set. Empty for anything
+ *  that a click does not turn the other way. */
+export function axState(node: AxNode): string {
+  if (/radio/iu.test(axRole(node))) return "";
+  const state = axProp(node, "checked") ?? axProp(node, "pressed");
+  return state === undefined ? "" : String(state);
+}
+
 export interface FrameTree {
   /** The frame's accessibility nodes, root first. */
   nodes: AxNode[];
@@ -71,7 +79,7 @@ export interface FrameTree {
   fields: Map<number, ActTarget>;
   url: string;
   /** Gives the element its ref. */
-  ref: (backendNodeId: number, role: string, name: string) => string;
+  ref: (backendNodeId: number, role: string, name: string, state: string) => string;
 }
 
 export interface RenderOptions {
@@ -149,7 +157,7 @@ export function renderSnapshot(root: FrameTree, options: RenderOptions): Rendere
         const parts = [kind];
         if (shown) parts.push(`"${shown}"`);
         if (backend !== undefined) {
-          parts.push(`[${tree.ref(backend, role, axName(node))}]`);
+          parts.push(`[${tree.ref(backend, role, axName(node), axState(node))}]`);
           refs++;
         }
         const value = flat(str(node.value?.value), 120);
@@ -197,6 +205,46 @@ export function renderSnapshot(root: FrameTree, options: RenderOptions): Rendere
   frame(root, 0);
   if (truncated) lines.push("… the page is longer than this. Use --interactive, or `get text` with a selector for one part.");
   return { text: lines.join("\n"), truncated, refs };
+}
+
+/** Where a line stands on the page does not matter for whether it is new, and neither does the focus. */
+const bare = (line: string) => line.trim().replace(" (focused)", "");
+
+/**
+ * What a page shows now and did not show before, and what is gone, in the
+ * order of the page. null when most of it is new: then the page itself says it
+ * better.
+ */
+export function pageChanges(before: readonly string[], now: readonly string[]): { added: string[]; gone: string[] } | null {
+  const left = new Map<string, number>();
+  for (const line of before) left.set(bare(line), (left.get(bare(line)) ?? 0) + 1);
+  const added = now.filter((line) => {
+    const count = left.get(bare(line)) ?? 0;
+    if (count) left.set(bare(line), count - 1);
+    return !count;
+  });
+  const size = (lines: readonly string[]) => lines.reduce((sum, line) => sum + line.trim().length + 1, 0);
+  if (size(added) > size(now) / 2) return null;
+  const gone: string[] = [];
+  for (const line of before) {
+    const count = left.get(bare(line)) ?? 0;
+    if (count) {
+      left.set(bare(line), count - 1);
+      gone.push(line);
+    }
+  }
+  return { added, gone };
+}
+
+/** The first lines that fit, and whether that was all. */
+export function firstLines(lines: readonly string[], max: number): { text: string; all: boolean } {
+  let used = 0;
+  const kept: string[] = [];
+  for (const line of lines) {
+    if ((used += line.length + 1) > max) return { text: kept.join("\n"), all: false };
+    kept.push(line);
+  }
+  return { text: kept.join("\n"), all: true };
 }
 
 /** Every option of a list. Newer Chrome puts them one level down, inside an ignored node, and groups hold their own. */

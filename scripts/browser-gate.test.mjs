@@ -8,10 +8,10 @@ import { parseKeys } from "../dist/act/safety.js";
 import { confirmText } from "../dist/act/confirm.js";
 import { askOnScreen, toRequest } from "../dist/browser/confirm.js";
 import { renderReply, wrapPageText } from "../dist/browser/render.js";
-import { renderSnapshot } from "../dist/browser/snapshot.js";
+import { axState, renderSnapshot } from "../dist/browser/snapshot.js";
 
 const el = (over = {}) => ({
-  role: "button", name: "", tag: "button", type: "", names: [], password: false, secret: false, editable: false, multiline: false,
+  role: "button", name: "", state: "", tag: "button", type: "", names: [], password: false, secret: false, editable: false, multiline: false,
   control: true, pointer: false, disabled: false, readOnly: false, visible: true, href: "", download: false, submits: false,
   inForm: false, dialog: "", connected: true, url: "https://example.com/", title: "Example", ...over,
 });
@@ -58,6 +58,15 @@ test("an element that changed is not the one that was approved", () => {
   assert.equal(sameTarget(a, { ...a, names: ["Delete"] }), false);
   assert.equal(sameTarget(a, { ...a, href: "https://evil.example" }), false);
   assert.equal(sameTarget(a, { ...a, url: "https://example.com/#top" }), true);
+  assert.equal(sameTarget({ ...a, state: "false" }, { ...a, state: "true" }), false);
+});
+
+test("which way a switch is set is read from the page", () => {
+  const node = (role, name, value) => ({ nodeId: "1", role: { value: role }, properties: name ? [{ name, value: { value } }] : [] });
+  assert.equal(axState(node("checkbox", "checked", "true")), "true");
+  assert.equal(axState(node("button", "pressed", "false")), "false");
+  assert.equal(axState(node("radio", "checked", "true")), "", "a radio button is only ever turned on");
+  assert.equal(axState(node("textbox")), "");
 });
 
 test("keys", () => {

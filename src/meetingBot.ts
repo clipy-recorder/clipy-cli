@@ -2,9 +2,17 @@
  * The meeting bot's page handling: joining a Google Meet, Microsoft Teams or
  * Jitsi call as a guest, waiting in the lobby, posting the consent line in the
  * meeting chat, watching for "@clipy stop", and reading who is speaking.
+ *
+ * Parts of the Google Meet and Microsoft Teams page handling (lobby, refusal
+ * and removal wording, the chat panel, the speaking indicators, Teams'
+ * display-name rule) adapt Vexa, https://github.com/vexa-ai/vexa (core/meetings/
+ * modules/join, gmeet-capture and teams-capture at 6b26f7b), Copyright
+ * 2025-2026 Vexa.ai Inc. and the Vexa contributors, used under the Apache
+ * License, Version 2.0, and changed. See THIRD_PARTY_NOTICES.md.
  */
 
 import type { CdpConnection } from "./cdpClient.js";
+import { parseChatCommand, type MeetingQuestions } from "./meetingAnswers.js";
 
 export type MeetingPlatform = "meet" | "teams" | "jitsi";
 
@@ -534,6 +542,8 @@ export interface SessionParts {
   startCapture(): Promise<Capture>;
   /** True once the person running the bot asked it to leave (Ctrl-C). */
   leaveRequested(): boolean;
+  /** Answers "@clipy <question>" in the chat; absent unless the bot was started with --answer. */
+  questions?: MeetingQuestions;
   now?: () => number;
   pause?: (ms: number) => Promise<void>;
 }
@@ -629,13 +639,19 @@ export async function runSession(parts: SessionParts): Promise<EndReason> {
         if (!line.text || seen.has(line.key)) continue;
         seen.add(line.key);
         if (history.keys.has(line.key) || mine(line.from) || ours(line.text)) continue;
-        if (isStopCommand(line.text)) {
+        const asked = parts.questions ? parseChatCommand(line.text) : null;
+        if (isStopCommand(line.text) || asked?.stop) {
           emit("chat", { from: line.from, stop: true });
           reason = "stop_requested";
           break;
         }
+        if (asked) parts.questions?.ask(line.from, asked.question);
       }
       if (!reason && parts.leaveRequested()) reason = "left";
+      // One reply a round, after the whole chat was read for "@clipy stop".
+      const reply = reason ? null : (parts.questions?.next() ?? null);
+      // Not sent again when it does not show up: it may only be slow, and twice is worse than not at all.
+      if (reply && !(await sendChat(page, adapter, reply, 2_000).catch(() => false))) emit("reply_failed");
       if (!reason) await pause(1_000);
     }
   } finally {

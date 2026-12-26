@@ -28,6 +28,7 @@ import { checkWords, describeWhere, nameMatches, type Replay, type Where } from 
 import { isBrowser, openOnMac, pickApp } from "./apps.js";
 import { computerDir } from "./driver.js";
 import type { Driver, DriverResult, DriverTool } from "./driverClient.js";
+import { programOf } from "./program.js";
 import type { Recorder } from "./recorder.js";
 import { findAgain, readWindowState, renderTree, rowAt, rowsNamed, targetOf, whereOf, type Row, type WindowState } from "./tree.js";
 
@@ -142,6 +143,7 @@ export class ComputerSession {
   private queue: Promise<unknown> = Promise.resolve();
   private readonly shown = new Map<number, WindowState>();
   private known = new Map<number, WindowInfo>();
+  private readonly programs = new Map<string, Promise<string | null>>();
   private current: number | null = null;
   private lastField: { window: number; row: Row; state: WindowState } | null = null;
   private lastAction: { window: number | null; at: number; what: string; before: string | null } | null = null;
@@ -158,6 +160,10 @@ export class ComputerSession {
   private recordingNote: string | null = null;
   private lock: string | null = null;
   private ended = false;
+  /** Ends what is running now when its own task is over, while the run goes on. */
+  private caller: AbortSignal | null = null;
+  /** Told of every step and note while a whole task is done. */
+  follower: ((step: RunStep) => void) | null = null;
   private video: ReturnType<Recorder["finish"]> | null = null;
   private timer: NodeJS.Timeout | null = null;
   /** Any stop: takes back an open question. */
@@ -176,6 +182,10 @@ export class ComputerSession {
 
   get stopped(): string | null {
     return this.stopReason;
+  }
+  /** Why nothing more may be done: the run was stopped, or the task this belongs to is over. */
+  private get halt(): string | null {
+    return this.stopReason ?? (this.caller?.aborted ? "the task is over." : null);
   }
   /** What the video leaves out, or null. */
   get missingFromVideo(): string | null {
@@ -235,6 +245,7 @@ export class ComputerSession {
   private step(input: StepInput): void {
     const step = this.run.step(input);
     this.o.onStep?.(step);
+    this.follower?.(step);
   }
 
   /** Which window is worked in when none is named. */
@@ -243,8 +254,12 @@ export class ComputerSession {
   }
 
   /** One at a time, in order. */
-  private serial<T>(work: () => Promise<T>): Promise<T> {
-    const next = this.queue.then(work, work);
+  private serial<T>(work: () => Promise<T>, caller: AbortSignal | null = null): Promise<T> {
+    const mine = () => {
+      this.caller = caller;
+      return work();
+    };
+    const next = this.queue.then(mine, mine);
     this.queue = next.catch(() => {});
     return next.finally(() => {
       this.lastAnswerAt = Date.now();
@@ -302,6 +317,14 @@ export class ComputerSession {
     return w;
   }
 
+  /** Asked once for each app. */
+  private programFor(w: WindowInfo): Promise<string | null> {
+    const key = `${w.pid} ${w.app}`;
+    const known = this.programs.get(key) ?? programOf(w.pid);
+    this.programs.set(key, known);
+    return known;
+  }
+
   /** `full` takes longer and goes past the driver's usual cut, for a check that needs all of it. */
   private async read(w: WindowInfo, image: boolean, full = false): Promise<WindowState> {
     const result = await this.o.driver.call("get_window_state", {
@@ -318,6 +341,8 @@ export class ComputerSession {
     }
     const state = readWindowState(result, w.pid, w.id);
     state.app ||= w.app;
+    const program = await this.programFor(w);
+    if (program) state.program = program;
     state.title ||= w.title;
     return state;
   }
@@ -354,18 +379,19 @@ export class ComputerSession {
     return { text: lines.join("\n"), image: picture ? state.image : null };
   }
 
-  wait(ms: number): Promise<string> {
+  wait(ms: number, caller?: AbortSignal): Promise<string> {
     return this.serial(async () => {
       const until = Date.now() + Math.min(Math.max(0, ms), 10_000);
-      while (Date.now() < until && !this.stopReason) await sleep(Math.min(100, until - Date.now()));
-      return this.stopReason ? `Stopped: ${this.stopReason}` : `Waited ${(ms / 1000).toFixed(1)} s.`;
-    });
+      while (Date.now() < until && !this.halt) await sleep(Math.min(100, until - Date.now()));
+      return this.halt ? `Stopped: ${this.halt}` : `Waited ${(ms / 1000).toFixed(1)} s.`;
+    }, caller);
   }
 
   note(text: string): Promise<void> {
     return this.serial(async () => {
       const step = this.run.note(text);
       this.o.recorder?.note(step.note ?? "");
+      this.follower?.(step);
     });
   }
 
@@ -417,7 +443,7 @@ export class ComputerSession {
    * Looks for something that has to be true, waits a little for it, and writes
    * pass or fail into the run. `clipy qa` checks the same thing again.
    */
-  check(req: CheckRequest): Promise<{ ok: boolean; text: string }> {
+  check(req: CheckRequest, caller?: AbortSignal): Promise<{ ok: boolean; text: string }> {
     return this.serial(async () => {
       const gone = req.gone === true;
       let { on } = req;
@@ -462,7 +488,7 @@ export class ComputerSession {
           failure = e.message;
         }
         const passed = met !== null && met !== gone;
-        if (passed || Date.now() >= until || this.stopReason) {
+        if (passed || Date.now() >= until || this.halt) {
           const note = passed ? what : `expected that ${what}${failure ? `, but ${failure}` : ""}`;
           this.step({
             action: { type: "check" }, ok: passed, verdict: passed ? "confirmed" : "failed", note,
@@ -475,14 +501,15 @@ export class ComputerSession {
         }
         await sleep(200);
       }
-    });
+    }, caller);
   }
 
   // -------------------------------------------------------------------------
   // Acting
   // -------------------------------------------------------------------------
 
-  act(req: ActRequest): Promise<ActOutcome> {
+  /** `caller` ends this one action and its question when the task it belongs to is over. */
+  act(req: ActRequest, caller?: AbortSignal): Promise<ActOutcome> {
     return this.serial(async () => {
       const timing: StepTiming = { thinkMs: Date.now() - this.lastAnswerAt };
       try {
@@ -497,14 +524,26 @@ export class ComputerSession {
         return await (req.do === "open" ? this.open(req.what, action, timing) : this.actOnWindow(req, action, timing));
       } catch (e) {
         if (!(e instanceof Halt)) throw e;
-        return { ok: false, text: e.message, verdict: "failed", over: this.stopReason !== null, opened: [] };
+        return { ok: false, text: e.message, verdict: "failed", over: this.halt !== null, opened: [] };
       }
+    }, caller);
+  }
+
+  /** Aborts at any stop, and when the task that asks is over: either takes the question back. */
+  private ask(req: Parameters<Asker>[0]): Promise<StepConfirmed> {
+    const back = new AbortController();
+    const end = () => back.abort();
+    const signals = [this.halted.signal, ...(this.caller ? [this.caller] : [])];
+    for (const s of signals) s.addEventListener("abort", end, { once: true });
+    if (signals.some((s) => s.aborted)) end();
+    return this.o.ask({ ...req, agent: this.o.agent }, back.signal).finally(() => {
+      for (const s of signals) s.removeEventListener("abort", end);
     });
   }
 
   /** The only way anything is sent to the computer: never after a stop, however late it came. */
   private input(tool: DriverTool, args: Record<string, unknown>): Promise<DriverResult> {
-    if (this.stopReason) throw new Halt(`Stopped: ${this.stopReason} Nothing was done.`);
+    if (this.halt) throw new Halt(`Stopped: ${this.halt} Nothing was done.`);
     return this.o.driver.call(tool, args);
   }
 
@@ -516,7 +555,7 @@ export class ComputerSession {
     } else if (this.firstActionAt !== null && Date.now() - this.firstActionAt > this.limits.maxMs) {
       this.outOfTime();
     }
-    return this.stopReason ? `Stopped: ${this.stopReason} Call finish and tell the person what is left.` : null;
+    return this.halt ? `Stopped: ${this.halt} Call finish and tell the person what is left.` : null;
   }
 
   private notInThisMode(req: ActRequest, action: ActAction, outcome: "preview" | "blocked", why: string): ActOutcome {
@@ -597,11 +636,11 @@ export class ComputerSession {
     const detail = detailOf(found);
     if (verdict.risk === "confirm") {
       at = Date.now();
-      confirmed = await this.o.ask({ action: asJudged, why: verdict.why, detail, agent: this.o.agent }, this.halted.signal);
+      confirmed = await this.ask({ action: asJudged, why: verdict.why, detail });
       timing.askMs = Date.now() - at;
       if (confirmed !== "yes") return this.refused(action, target, verdict, confirmed, timing);
     }
-    if (this.stopReason) return { ok: false, text: `Stopped: ${this.stopReason}`, verdict: "refused", over: true, opened: [] };
+    if (this.halt) return { ok: false, text: `Stopped: ${this.halt}`, verdict: "refused", over: true, opened: [] };
     await this.personIdle();
     const started = await this.startRecording(w);
     const before = await this.windowIds(w.pid);
@@ -691,11 +730,11 @@ export class ComputerSession {
     let confirmed: StepConfirmed = "not_needed";
     if (verdict.risk === "confirm") {
       const at = Date.now();
-      confirmed = await this.o.ask({ action: `Open ${label}`, why: verdict.why, detail: what, agent: this.o.agent }, this.halted.signal);
+      confirmed = await this.ask({ action: `Open ${label}`, why: verdict.why, detail: what });
       timing.askMs = Date.now() - at;
       if (confirmed !== "yes") return this.refused(action, null, verdict, confirmed, timing);
     }
-    if (this.stopReason) return { ok: false, text: `Stopped: ${this.stopReason}`, verdict: "refused", over: true, opened: [] };
+    if (this.halt) return { ok: false, text: `Stopped: ${this.halt}`, verdict: "refused", over: true, opened: [] };
     await this.personIdle();
     const before = await this.listWindows();
     let at = Date.now();
@@ -705,7 +744,7 @@ export class ComputerSession {
     at = doneAt;
     let fresh: WindowInfo[] = [];
     if (!result.isError) {
-      while (Date.now() - at < 8000 && !this.stopReason) {
+      while (Date.now() - at < 8000 && !this.halt) {
         const now = await this.listWindows();
         fresh = now.filter((x) => !before.some((b) => b.id === x.id));
         if (fresh.length > 0) break;
@@ -733,7 +772,7 @@ export class ComputerSession {
 
   /** The first of these the Mac opens. Two copies of one app can be installed, and one of them broken. */
   private async openPlaces(places: string[]): Promise<DriverResult> {
-    if (this.stopReason) throw new Halt(`Stopped: ${this.stopReason}`);
+    if (this.halt) throw new Halt(`Stopped: ${this.halt}`);
     for (const place of places) if (await openOnMac(place)) return { isError: false, text: "", data: { effect: "unverifiable" }, image: null };
     return { isError: true, text: "The Mac could not open it.", data: {}, image: null };
   }
@@ -764,7 +803,8 @@ export class ComputerSession {
     if (verdict.risk === "refuse") {
       return { ok: false, text: `Not done. ${verdict.why} Leave this part to the person.`, verdict: "refused", over: false, opened: [] };
     }
-    this.refusals += 1;
+    // A question taken back because its task ended is not the person's no.
+    if (!this.caller?.aborted) this.refusals += 1;
     if (this.refusals >= MAX_REFUSALS) this.stop("the person said no several times.", true);
     const why =
       confirmed === "no_one_to_ask"
@@ -774,7 +814,7 @@ export class ComputerSession {
       ok: false,
       text: `${why} Do not look for another way to do the same thing: finish, and say what is left for the person.`,
       verdict: "refused",
-      over: this.stopReason !== null,
+      over: this.halt !== null,
       opened: [],
     };
   }
@@ -895,7 +935,7 @@ export class ComputerSession {
     for (;;) {
       const idle = this.o.watch.idleMs();
       if (idle === null || idle >= PAUSE_QUIET_MS) return;
-      if (this.stopReason) throw new Halt(`Stopped: ${this.stopReason}`);
+      if (this.halt) throw new Halt(`Stopped: ${this.halt}`);
       if (Date.now() - start > PAUSE_CAP_MS) throw new Halt("Paused: the person is using the mouse or keyboard. Nothing was done. Wait, then look again.");
       await sleep(100);
     }

@@ -10,6 +10,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
+import { startServices } from "./meeting-stand-ins.mjs";
 
 const cli = resolve("dist/index.js");
 const onPath = (cmd) => (process.env.PATH ?? "").split(delimiter).some((dir) => dir && existsSync(join(dir, cmd)));
@@ -94,6 +95,7 @@ function startTalking() {
   setInterval(swap, 2000);
   if (scenario === "end") setTimeout(() => endMeeting("The meeting has ended"), 9000);
   if (scenario === "stop") setTimeout(() => addMessage("Alice", "@clipy stop"), 7000);
+  if (scenario === "ask") setTimeout(() => addMessage("Alice", "@clipy what did we decide?"), 6000);
 }
 if (scenario === "noprejoin") {
   // The join screen never comes up: the bot keeps polling for it.
@@ -133,7 +135,8 @@ document.getElementById("chat-input-messagebox")?.addEventListener("keydown", (e
   addMessage(me, text);
   box.value = "";
   log({ type: "chat", from: me, text, talking: started });
-  if (/recording this meeting/.test(text)) setTimeout(startTalking, 500);
+  if (/I'm Clipy Notetaker/.test(text)) setTimeout(startTalking, 500);
+  if (/^To Alice/.test(text)) setTimeout(() => addMessage("Alice", "@clipy stop"), 500);
 });
 </script></body></html>`;
 
@@ -199,9 +202,9 @@ function runCli(args, timeoutMs = 120_000) {
 }
 
 /** Starts the CLI; `child` lets a test send it signals, `done` settles when it exits. */
-function startCli(args, timeoutMs = 120_000) {
+function startCli(args, timeoutMs = 120_000, env = {}) {
   const child = spawn(process.execPath, [cli, ...args], {
-    env: { ...process.env, NO_COLOR: "1", HOME: home, XDG_CONFIG_HOME: join(home, ".config"), CLIPY_API_KEY: "" },
+    env: { ...process.env, NO_COLOR: "1", HOME: home, XDG_CONFIG_HOME: join(home, ".config"), CLIPY_API_KEY: "", ...env },
     stdio: ["ignore", "pipe", "pipe"],
   });
   const done = new Promise((resolveRun) => {
@@ -324,6 +327,27 @@ try {
     const bye = events.filter((e) => e.type === "chat").map((e) => e.text);
     assert.ok(bye.some((t) => /leaving now/.test(t)), `bot said goodbye: ${JSON.stringify(bye)}`);
     assert.ok(bye[0].includes("for the person who invited me"), "no --name: generic consent line");
+  });
+
+  await scenario("--answer: a question in the chat is answered from the meeting's sound", async () => {
+    events.length = 0;
+    const services = await startServices({ words: "We decided to ship on Friday.", answer: "You decided to ship on Friday." });
+    try {
+      const out = join(work, "ask");
+      const r = await startCli(
+        ["meet", "join", `${pageUrl}?scenario=ask`, "--platform", "jitsi", "--answer", "--no-upload", "--out", out, "--max", "60", "--json"],
+        120_000,
+        { ...services.speechEnv, ...services.modelEnv, CLIPY_LOCAL_CONFIG: join(home, "local.json") },
+      ).done;
+      assert.equal(r.code, 0, `exit ${r.code}\n${r.stderr}\n${r.stdout}`);
+      const { meeting } = JSON.parse(r.stdout);
+      assert.equal(meeting.endReason, "stop_requested");
+      assert.equal(meeting.questionsAnswered, 1);
+      assert.ok(events.some((e) => e.type === "chat" && e.text === "To Alice: You decided to ship on Friday."), JSON.stringify(events));
+      assert.match(services.state.questions[0].messages[1].content, /(Alice|Bob).*: We decided to ship on Friday/);
+    } finally {
+      services.close();
+    }
   });
 
   await scenario("no chat for guests: leaves and records nothing", async () => {

@@ -7,6 +7,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -81,6 +82,10 @@ function readJsonConfig(path: string): JsonConfig {
 }
 
 function writeAtomicJson(path: string, value: Record<string, unknown>, previousRaw: string | null): void {
+  writeAtomic(path, `${JSON.stringify(value, null, 2)}\n`, previousRaw);
+}
+
+function writeAtomic(path: string, text: string, previousRaw: string | null): void {
   mkdirSync(dirname(path), { recursive: true });
   const currentMode = existsSync(path) ? lstatSync(path).mode & 0o777 : 0o600;
   const mode = currentMode & 0o077 ? 0o600 : currentMode || 0o600;
@@ -88,7 +93,7 @@ function writeAtomicJson(path: string, value: Record<string, unknown>, previousR
   let fd: number | null = null;
   try {
     fd = openSync(tempPath, "wx", 0o600);
-    writeFileSync(fd, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+    writeFileSync(fd, text, "utf8");
     fsyncSync(fd);
     closeSync(fd);
     fd = null;
@@ -141,6 +146,32 @@ export function registerConfigMcpServer(target: SetupTarget, env: SetupEnv, serv
     changed: true,
     alreadyPresent: server.name in servers,
   };
+}
+
+/**
+ * Settings of a server in Codex's config.toml that `codex mcp add` has no
+ * option for. A setting that is there already stays. False: not done.
+ */
+export function addCodexServerSettings(env: SetupEnv, name: string, settings: Record<string, unknown>): boolean {
+  try {
+    const path = realpathSync(join(env.env.CODEX_HOME?.trim() || join(env.home, ".codex"), "config.toml"));
+    const raw = readFileSync(path, "utf8");
+    const lines = raw.split("\n");
+    const heads = [`[mcp_servers.${name}]`, `[mcp_servers."${name}"]`];
+    const head = lines.findIndex((l) => heads.includes(l.replace(/#.*$/u, "").trim()));
+    if (head < 0) return false;
+    const next = lines.findIndex((l, i) => i > head && /^\s*\[/u.test(l));
+    const table = lines.slice(head + 1, next < 0 ? undefined : next);
+    const missing = Object.entries(settings).filter(([key]) => !table.some((l) => l.trim().split(/[\s=]/u)[0] === key));
+    if (missing.length === 0) return true;
+    // Plain strings, numbers and lists of them read the same in JSON and TOML.
+    const eol = lines[head].endsWith("\r") ? "\r" : "";
+    lines.splice(head + 1, 0, ...missing.map(([key, value]) => `${key} = ${JSON.stringify(value)}${eol}`));
+    writeAtomic(path, lines.join("\n"), raw);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function manualResult(target: SetupTarget, env: SetupEnv, server: McpServerEntry, path: string, reason: string): McpRegistration {

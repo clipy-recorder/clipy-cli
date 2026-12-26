@@ -28,6 +28,7 @@ import { createServer } from "node:net";
 import { createServer as createHttpServer } from "node:http";
 import { CLIPY_SKILL_MD } from "./skill.js";
 import { joinMeeting } from "./meeting.js";
+import type { AnswerEngines } from "./meetingAnswers.js";
 import {
   END_REASON_TEXT,
   hasCommand as meetingHasCommand,
@@ -875,6 +876,12 @@ ${c.bold("MEETINGS")} ${c.dim("(Linux only for now; needs an ingest-scoped API k
     --platform meet|teams|jitsi  For a self-hosted Jitsi or a test page
     --profile-dir <d> A Chrome profile signed in to Google (Meet often refuses
                       guests that join from servers)
+    --answer          People can type "@clipy what did we decide?" in the chat
+                      and the bot answers from what was said so far. The sound
+                      goes to the transcription from "clipy local setup", the
+                      transcript and the question to its model provider, or to
+                      your own claude or codex (--agent, --model). Asks before
+                      it downloads anything (--yes accepts)
     --no-upload       Keep the MP4 and its speaker timeline locally
     --out <dir>       Where the MP4 and meeting.speakers.json are written
     --json            Print {id, shareUrl, contextUrl, sizeBytes, meeting}
@@ -1115,7 +1122,10 @@ ${c.bold("AGENTS")}
   computer setup|status|uninstall   Get computer use ready on this machine, check it,
                                     or remove it
   computer connect <claude|codex|cursor> [--mode m] [--local] [--no-record]
-                                    Give your AI agent Clipy's computer use tools
+     [--agent claude|codex | --model <id> --base-url <url> [--api-key-env NAME]]
+                                    Give your AI agent Clipy's computer use tools,
+                                    step by step or a whole task at once (do_task).
+                                    --agent or --model picks who does whole tasks
   computer mcp                      The MCP server that connect sets up
   mcp                               Run the Clipy MCP server (wraps: npx -y @clipy/mcp)
 
@@ -3668,6 +3678,11 @@ interface MeetJoinOpts {
   chrome?: string;
   outDir?: string;
   upload: boolean;
+  /** Answer "@clipy <question>" in the meeting chat. */
+  answer: boolean;
+  agent?: string;
+  model?: string;
+  assumeYes: boolean;
   json: boolean;
 }
 
@@ -3697,6 +3712,19 @@ async function cmdMeetJoin(ctx: Ctx, opts: MeetJoinOpts): Promise<void> {
   const log = (message: string) => {
     if (!opts.json) process.stderr.write(`${c.dim(message)}\n`);
   };
+  let answers: AnswerEngines | undefined;
+  if (opts.answer) {
+    const [{ prepareAnswers }, { realLocalEnv }] = await Promise.all([import("./meetingAnswerSetup.js"), import("./local/commands.js")]);
+    try {
+      const ready = await prepareAnswers({ agent: opts.agent, model: opts.model, json: opts.json }, await realLocalEnv(VERSION, { assumeYes: opts.assumeYes }));
+      answers = ready.engines;
+      log(ready.where);
+    } catch (e) {
+      const message = `The bot did not join: --answer cannot work here yet. ${(e as Error).message}`;
+      if (opts.json) printJson({ ok: false, recorded: false, error: message });
+      die(message);
+    }
+  }
   log(`joining ${PLATFORM_NAMES[link.platform]} as a guest…`);
   const result = await joinMeeting({
     url: link.url,
@@ -3710,6 +3738,7 @@ async function cmdMeetJoin(ctx: Ctx, opts: MeetJoinOpts): Promise<void> {
     width: 1280,
     height: 720,
     outDir,
+    answers,
     log,
   });
   const meeting = {
@@ -3720,6 +3749,7 @@ async function cmdMeetJoin(ctx: Ctx, opts: MeetJoinOpts): Promise<void> {
     durationMs: result.durationMs,
     participants: result.participants,
     speakers: result.speakers,
+    ...(result.questionsAnswered === undefined ? {} : { questionsAnswered: result.questionsAnswered }),
     ...(result.partial ? { partial: true } : {}),
     ...(result.error ? { error: result.error } : {}),
   };
@@ -9517,9 +9547,9 @@ function cmdGuide(json: boolean): void {
       ),
       cmdDoc(
         "computer",
-        "clipy computer setup|status|uninstall|connect <claude|codex|cursor>|mcp [--mode preview|background|drive] [--local] [--no-record] [--screen] [--yes] [--json]",
-        "Computer use for AI agents. setup downloads the pinned cua-driver after the person agrees (--yes when they already have), checks its hash and tests it; status says whether it works; uninstall removes it. connect adds the MCP server clipy-computer to an agent, with the mode the person chose; the agent cannot change it. mcp runs that server on stdio: windows, look, click, type, key, scroll, drag, open, wait, note and finish, which returns the watch link and the .arec.",
-        ["--mode", "--local", "--no-record", "--screen", "--keep-text", "--title", "--yes", "--json"],
+        "clipy computer setup|status|uninstall|connect <claude|codex|cursor>|mcp [--mode preview|background|drive] [--agent claude|codex] [--model id [--base-url url [--api-key-env NAME]]] [--local] [--no-record] [--screen] [--yes] [--json]",
+        "Computer use for AI agents. setup downloads the pinned cua-driver after the person agrees (--yes when they already have), checks its hash and tests it; status says whether it works; uninstall removes it. connect adds the MCP server clipy-computer to an agent, with the mode the person chose; the agent cannot change it. mcp runs that server on stdio: windows, look, click, type, key, scroll, drag, open, wait, check, note and finish, which returns the watch link and the .arec, and do_task, which takes one goal in words, does every step of it and returns {status, summary, steps, done, now}. do_task is done by the person's own claude or codex command (the one that matches the connected agent first) or by the --agent or --model given to connect; the agent cannot change it. It runs in the same recording, with the same questions to the person and the same limits.",
+        ["--mode", "--agent", "--model", "--base-url", "--api-key-env", "--local", "--no-record", "--screen", "--keep-text", "--title", "--yes", "--json"],
       ),
       cmdDoc(
         "proof",
@@ -9529,9 +9559,9 @@ function cmdGuide(json: boolean): void {
       ),
       cmdDoc(
         "meet",
-        "clipy meet join <meeting link> [--name who] [--title t] [--max sec] [--lobby-timeout sec] [--alone-timeout sec] [--platform meet|teams|jitsi] [--profile-dir d] [--out dir] [--no-upload] [--json]",
-        "Linux only. Sends a bot into a Google Meet, Microsoft Teams or Jitsi call as a guest named 'Clipy Notetaker (<--name>)', with its microphone and camera off. Once admitted it posts a recording notice in the meeting chat and records nothing unless that notice lands (it then leaves with endReason consent_failed). It records the call's picture and sound on a private X display with its own PulseAudio server, until the meeting ends, everyone else leaves (--alone-timeout, default 120s), someone types '@clipy stop' in the chat, Ctrl-C, or --max (default 14400s). The MP4 is uploaded through the same pipeline as proof --video (ingest scope) and gets a transcript, summary and key moments. --no-upload keeps the MP4 and meeting.speakers.json in --out (default a temp dir). Google Meet often refuses guests that join from servers (endReason meet_refused): pass --profile-dir with a Chrome profile signed in to Google. Needs Xvfb, PulseAudio, ffmpeg and Google Chrome or Chromium. --json prints {id, shareUrl, contextUrl, sizeBytes, meeting:{platform, botName, endReason, endReasonText, durationMs, participants, speakers:[{name,startMs,endMs}]}}; with --no-upload {file, speakersFile, sizeBytes, meeting}; when nothing was recorded {ok:false, recorded:false, meeting} and exit 1.",
-        ["join", "--name", "--title", "--max", "--lobby-timeout", "--alone-timeout", "--platform", "--profile-dir", "--chrome", "--out", "--no-upload", "--json"],
+        "clipy meet join <meeting link> [--name who] [--title t] [--max sec] [--lobby-timeout sec] [--alone-timeout sec] [--platform meet|teams|jitsi] [--profile-dir d] [--answer [--agent claude|codex] [--model id] [--yes]] [--out dir] [--no-upload] [--json]",
+        "Linux only. Sends a bot into a Google Meet, Microsoft Teams or Jitsi call as a guest named 'Clipy Notetaker (<--name>)', with its microphone and camera off. Once admitted it posts a recording notice in the meeting chat and records nothing unless that notice lands (it then leaves with endReason consent_failed). It records the call's picture and sound on a private X display with its own PulseAudio server, until the meeting ends, everyone else leaves (--alone-timeout, default 120s), someone types '@clipy stop' in the chat, Ctrl-C, or --max (default 14400s). The MP4 is uploaded through the same pipeline as proof --video (ingest scope) and gets a transcript, summary and key moments. --no-upload keeps the MP4 and meeting.speakers.json in --out (default a temp dir). Google Meet often refuses guests that join from servers (endReason meet_refused): pass --profile-dir with a Chrome profile signed in to Google. --answer (off by default) lets anyone in the meeting type '@clipy <question>' in the chat; the bot answers there from a live transcript, and its notice says so. The sound goes to the transcription set in clipy local setup (on this machine by default), the transcript and question to the model provider set there, or else to your own claude or codex with no tools; the bot does not join when either is missing. Needs Xvfb, PulseAudio, ffmpeg and Google Chrome or Chromium. --json prints {id, shareUrl, contextUrl, sizeBytes, meeting:{platform, botName, endReason, endReasonText, durationMs, participants, speakers:[{name,startMs,endMs}]}}; with --no-upload {file, speakersFile, sizeBytes, meeting}; when nothing was recorded {ok:false, recorded:false, meeting} and exit 1.",
+        ["join", "--name", "--title", "--max", "--lobby-timeout", "--alone-timeout", "--platform", "--profile-dir", "--chrome", "--answer", "--agent", "--model", "--yes", "--out", "--no-upload", "--json"],
       ),
       cmdDoc("record", "clipy record --url <url> [--for sec] [--viewports list] [--title t] [--type kind] [--expected text] [--note '12: text']… [--storage-state f] [--cookie 'n=v']… [--local-storage 'k=v']… [--init-script f] [--wait] [--json]", "Headless one-shot capture of a web app; notes become the transcript. Notes are absolute ('12: text') or pass-scoped ('pass2: text' / 'pass2@5: text', anchored to a --viewports pass's real start; a malformed pass note is rejected). --type declares the recording kind (bug_report|feature_request|product_demo|walkthrough_tutorial|feedback_review|discussion_talk|other, plus aliases bug/feature/demo/walkthrough/feedback/discussion) so the AI summary reads it correctly. --expected states what should have happened (not yet applied on mac; use clipy update afterwards). Auth (web capture only, applied before the first navigation so a logged-in SPA's route guard sees it): --storage-state <playwright storageState JSON path>, --cookie 'name=value[; Domain=d; Path=p; Secure; HttpOnly; SameSite=Lax]' (repeatable), --local-storage 'key=value' (repeatable, target origin only), --init-script <js file run before every page load>, --user-data-dir <dir> (launch from a persistent Chromium user-data ROOT with its whole logged-in identity; web only, mutually exclusive with --storage-state; refused if <dir> is a profile subdir — pass the root — or, in direct mode, a live-locked root via SingletonLock/Socket), --profile-directory <name> (with --user-data-dir: pick a NAMED profile like 'Profile 12' from chrome://version; Playwright can't select a profile in place, so Clipy COPIES it into a temp recording root and launches the copy — loudly disclosed, the real profile is never opened or written, and the copy is deleted after upload; no need to quit Chrome, though it warns if Chrome is running since in-use DBs may copy inconsistently). Auth boundary: --storage-state only seeds what the file contains; for cross-origin auth produce it with `npx playwright open --save-storage=auth.json <login-host>`, or use --user-data-dir + --profile-directory to record your real profile, or --source mac-screen --window Chrome. With --source screen (or mac-screen on macOS): records the real screen, via the Clipy Mac app on macOS (--type not yet applied on mac) and with the CLI's own X11 recorder on Linux (silent; needs ffmpeg with x11grab). Auth flags are rejected, since the screen is already logged in; --window '<title|app|id>' records that window by itself (windows on top of it stay out, and it follows the window if it moves, only when --json reports windowCapture \"window\"; \"area\", from a Clipy Mac app older than bridge protocol v3 or on ffmpeg older than 5.1, records whatever is on top, and on Linux covered parts are black without a compositor) and --display <id> records one display (ids from clipy sources). Linux only: --x-display :N picks the X display (default $DISPLAY) and --virtual-display records a private X display sized by --width/--height. --json prints {id, shareUrl, contextUrl, sizeBytes}", ["--for", "--viewports", "--title", "--description", "--type", "--expected", "--note", "--storage-state", "--cookie", "--local-storage", "--init-script", "--user-data-dir", "--profile-directory", "--width", "--height", "--wait", "--source", "--window", "--display", "--x-display", "--virtual-display", "--json"]),
       cmdDoc("session", "clipy session <start|run|stop|abort|status> [--url <url>] [--max sec] [--type kind] [--expected text] [--source web|screen|chrome-for-clipy|chrome-extension] [--window w] [--display d] [--x-display :N] [--virtual-display] [--expose-cdp] [--diagnostics off|errors|all] [--network-detail] [--storage-state f] [--cookie 'n=v']… [--local-storage 'k=v']… [--init-script f] [--json]", "Background recording session; auto-stops + uploads at --max (default 600s, cap 1800s). --type sets the recording kind (see record). --expected states what should have happened, shown to agents as the recording's Expected result (web, chrome-for-clipy and Linux screen sessions; for the others run clipy update afterwards). Web and chrome-for-clipy sessions attach browser evidence read from the browser itself (console output, uncaught errors, failed requests including GraphQL errors, WebSocket activity, environment) as the recording's browser diagnostics: --diagnostics errors (default) keeps warnings/errors and failures, all keeps every message and request, off keeps none; --network-detail also keeps request/response headers and text bodies (cookie and authorization headers never leave the machine; the server redacts the rest by field name and value pattern). With --source screen (mac-screen on macOS), --window records that window by itself (windows on top of it stay out only when --json reports windowCapture \"window\"; \"area\", from a Clipy Mac app older than bridge protocol v3 or on ffmpeg older than 5.1, records whatever is on top, and on Linux covered parts are black without a compositor) and --display records one display; on Linux --x-display :N picks the X display and --virtual-display records a private X display whose name is returned as xDisplay (session run exports it to the command as DISPLAY). --source chrome-extension records ONE TAB through the Clipy extension inside Chrome for Clipy (needs a one-time clipy chrome setup): no daemon, the extension records and uploads; start returns cdpHttpUrl and the recorded tab's url (opened in the background, never focused), --name titles the recording, the tab's sound is left out unless --tab-audio (detected speech would replace the marks as the transcript), mark/chapter (plain or --observed/--verdict, not --assert-*) are kept by the CLI and sent at stop as the transcript, stop waits for the upload and returns the link. --source chrome-for-clipy records ONE TAB (tab video + tab audio, no picker or gesture) inside the persistent Chrome for Clipy instance: the instance is started automatically (sign in once via clipy chrome start and the profile stays signed in), the recorded tab opens at --url, its CDP endpoint is always published as cdpUrl/cdpHttpUrl so drivers attach to the very browser being recorded, and stopping the session leaves Chrome for Clipy running; auth-capture flags and --user-data-dir are rejected for this source. --expose-cdp (web sessions) opens a CDP endpoint (cdpUrl/cdpHttpUrl in the state file + session start/status output) so your own tools can drive the page while it records; OFF by default (any local process could attach), and CLIPY_DISABLE_CDP=1 forces it off. `session run [start flags] -- <command…>` starts a session, runs the command with inherited stdio (env CLIPY_SESSION=1, plus CLIPY_CDP_URL when --expose-cdp, plus CLIPY_TARGET_ID/CLIPY_PAGE_WS_URL for the recorded tab with --source chrome-extension), then GUARANTEES cleanup: exit 0 uploads, any non-zero exit or signal discards (session abort) and propagates the child's code. It is the crash-safe wrapper, so a dead driver never records dead air. Accepts the same auth flags as record (--storage-state/--user-data-dir/--profile-directory/--cookie/--local-storage/--init-script; web only, rejected on --source mac-screen). `session run` exports CLIPY_SESSION_FILE to the child so mark/chapter resolve the session from any cwd. --json is supported on start/stop/status (start returns cdpUrl/cdpHttpUrl)", ["run", "--url", "--max", "--type", "--expected", "--source", "--window", "--display", "--x-display", "--virtual-display", "--tab-audio", "--expose-cdp", "--diagnostics", "--network-detail", "--storage-state", "--user-data-dir", "--profile-directory", "--cookie", "--local-storage", "--init-script", "--json"]),
@@ -9810,6 +9840,7 @@ async function main(): Promise<void> {
       platform: { type: "string" },
       "lobby-timeout": { type: "string" },
       "alone-timeout": { type: "string" },
+      answer: { type: "boolean", default: false },
       "profile-dir": { type: "string" },
       chrome: { type: "string" },
       type: { type: "string" },
@@ -10512,7 +10543,7 @@ async function main(): Promise<void> {
     case "meet": {
       const sub = rest[0];
       if (sub !== "join" || !rest[1]) {
-        die("usage: clipy meet join <meeting link> [--name <who>] [--title <t>] [--max sec] [--lobby-timeout sec] [--no-upload] [--json]", 2);
+        die("usage: clipy meet join <meeting link> [--name <who>] [--title <t>] [--max sec] [--lobby-timeout sec] [--answer] [--no-upload] [--json]", 2);
       }
       await cmdMeetJoin(ctx, {
         url: rest[1],
@@ -10526,6 +10557,10 @@ async function main(): Promise<void> {
         chrome: (values.chrome as string | undefined)?.trim() || undefined,
         outDir: (values.out as string | undefined)?.trim() || undefined,
         upload: !values["no-upload"],
+        answer: Boolean(values.answer),
+        agent: (values.agent as string | undefined)?.trim() || undefined,
+        model: (values.model as string | undefined)?.trim() || undefined,
+        assumeYes: Boolean(values.yes),
         json,
       });
       return;

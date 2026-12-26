@@ -10,14 +10,14 @@
 
 import type { CdpConnection, CdpEvent } from "../cdpClient.js";
 import {
-  ACTIVE, CONTROL_OF, DEFAULT_BUTTON, DESCRIBE, FIELD_VALUE, FOCUS_AND_SELECT, HAND_ELEMENTS, OPTIONS, QUERY_ALL, READ,
+  ACTIVE, CHANGES, CONTROL_OF, DEFAULT_BUTTON, DESCRIBE, FIELD_VALUE, FOCUS_AND_SELECT, HAND_ELEMENTS, OPTIONS, QUERY_ALL, READ,
   RECEIVES, SELECT_OPTIONS, SET_VALUE, SIGNIN_FIELDS,
 } from "./inject.js";
 import { classify, type ActTarget } from "../act/safety.js";
 import { toTarget } from "./gate.js";
 import type { KeyEvent } from "./keys.js";
 import {
-  axName, axProp, axRole, flat, renderSnapshot, type AxNode, type FrameTree, type Rendered, type RenderOptions,
+  axName, axProp, axRole, axState, flat, renderSnapshot, type AxNode, type FrameTree, type Rendered, type RenderOptions,
 } from "./snapshot.js";
 
 type Json = Record<string, unknown>;
@@ -48,6 +48,8 @@ export interface Found {
 export interface Described {
   role: string;
   name: string;
+  /** Which way a checkbox, switch or toggle button is set, or empty. */
+  state: string;
   tag: string;
   type: string;
   names: string[];
@@ -88,13 +90,33 @@ interface DomNode {
 export const CLICKABLE = "clickable";
 const WORLD = "clipy-browser";
 const VIEWPORT = { width: 1280, height: 720 };
+/** The least a command waits after it, so what it sets off has started. */
+const LEAD_MS = 80;
+/** This long without a change, and the page has settled. */
+const QUIET_MS = 80;
+/** A page that moves all the time is not waited out. */
+const MOST_RESTLESS_MS = 600;
+/** Data that takes longer than this is held open on purpose, or too slow to wait for. */
+const LONGEST_ANSWER_MS = 2_500;
+/** The same for data from another website, which is mostly counters and advertising. */
+const LONGEST_OTHER_ANSWER_MS = 500;
+/** The longest wait once the page can be read, whatever it still does. */
+const MOST_AFTER_READABLE_MS = 5_000;
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 export class Tab {
   private readonly frameSessions = new Set<string>();
   private readonly worlds = new Map<string, Promise<number>>();
+  /** Frames whose pictures, scripts or frames are still coming. */
   private readonly loading = new Set<string>();
+  /** The page's own document is here and can be read, whatever else is still coming. */
+  private readable = true;
+  private mainFrame: string;
+  /** Data the page asked for and has not got yet, and when it asked. */
+  private readonly asking = new Map<string, { at: number; what: string; patience: number }>();
+  /** Requests that took too long, by id. While one is open (a chat, a ticker), more of the same are not waited for. */
+  private readonly heldOpen = new Map<string, string>();
   private readonly off: () => void;
   dialog: PageDialog | null = null;
   /** Alerts have one answer, so they are closed at once and reported here. */
@@ -110,6 +132,7 @@ export class Tab {
     readonly targetId: string,
     readonly sessionId: string,
   ) {
+    this.mainFrame = targetId;
     this.off = conn.onEvent((event) => this.onEvent(event));
   }
 
@@ -146,6 +169,8 @@ export class Tab {
     await send("Page.setInterceptFileChooserDialog", { enabled: true }).catch(() => {});
     if (!top) return;
     await send("Overlay.enable").catch(() => {});
+    // Only to know when data an action asked for has come. Nothing of it is kept.
+    await send("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0 }).catch(() => {});
     await this.fitWindow(false);
   }
 
@@ -169,10 +194,36 @@ export class Tab {
         return;
       case "Page.frameStartedLoading":
         this.loading.add(params.frameId as string);
+        if (params.frameId === this.mainFrame) this.readable = false;
         return;
       case "Page.frameStoppedLoading":
       case "Page.frameDetached":
         this.loading.delete(params.frameId as string);
+        if (params.frameId === this.mainFrame) this.readable = true;
+        return;
+      case "Page.frameNavigated": {
+        const frame = params.frame as { id: string; parentId?: string };
+        if (frame.parentId !== undefined || event.sessionId !== this.sessionId) return;
+        this.mainFrame = frame.id;
+        // What the page before it asked for is nobody's any more.
+        this.asking.clear();
+        this.heldOpen.clear();
+        return;
+      }
+      case "Page.domContentEventFired":
+        if (event.sessionId === this.sessionId) this.readable = true;
+        return;
+      case "Network.requestWillBeSent": {
+        if (params.type !== "XHR" && params.type !== "Fetch") return;
+        const what = String((params.request as { url?: string } | undefined)?.url ?? "").replace(/[?#].*$/u, "");
+        const own = siteOf(what) === siteOf(String(params.documentURL ?? ""));
+        this.asking.set(params.requestId as string, { at: Date.now(), what, patience: own ? LONGEST_ANSWER_MS : LONGEST_OTHER_ANSWER_MS });
+        return;
+      }
+      case "Network.loadingFinished":
+      case "Network.loadingFailed":
+        this.asking.delete(params.requestId as string);
+        this.heldOpen.delete(params.requestId as string);
         return;
       case "Page.javascriptDialogOpening": {
         const dialog = { type: String(params.type), message: String(params.message ?? ""), url: String(params.url ?? "") };
@@ -389,7 +440,7 @@ export class Tab {
     return flat(targetInfo.title, 200);
   }
 
-  async snapshot(options: RenderOptions, ref: (found: Found, role: string, name: string) => string): Promise<Rendered> {
+  async snapshot(options: RenderOptions, ref: (found: Found, role: string, name: string, state: string) => string): Promise<Rendered> {
     const frames = await this.frames();
     const trees = new Map<string, FrameTree>();
     await Promise.all(
@@ -412,16 +463,16 @@ export class Tab {
               .filter((node) => node.backendDOMNodeId !== undefined && (["textbox", "searchbox", "spinbutton", "combobox"].includes(axRole(node)) || (writing.has(node.nodeId) && !writing.has(node.parentId ?? ""))))
               .map(async (node) => {
                 const id = node.backendDOMNodeId!;
-                const info = await this.call<Omit<Described, "role" | "name">>({ frame, backendNodeId: id }, DESCRIBE).catch(() => null);
+                const info = await this.call<Omit<Described, "role" | "name" | "state">>({ frame, backendNodeId: id }, DESCRIBE).catch(() => null);
                 // Judged by every name it has, like `get value`. Unreadable counts as secret.
-                const field = info && toTarget({ ...info, role: axRole(node), name: axName(node) });
+                const field = info && toTarget({ ...info, role: axRole(node), name: axName(node), state: "" });
                 if (!field || classify({ type: "read" }, field).risk === "refuse") secrets.add(id);
                 else fields.set(id, field);
               }),
           ]);
           trees.set(frame.id, {
             nodes, hands, secrets, fields, url: frame.url, children: new Map(),
-            ref: (backendNodeId, role, name) => ref({ frame, backendNodeId }, role, name),
+            ref: (backendNodeId, role, name, state) => ref({ frame, backendNodeId }, role, name, state),
           });
         } catch (error) {
           if (frame === frames[0]) throw error;
@@ -512,7 +563,7 @@ export class Tab {
   async describe(found: Found): Promise<Described> {
     const current = (await this.frames()).find((f) => f.id === found.frame.id);
     if (!current || current.loaderId !== found.frame.loaderId) throw new BrowserError("stale_ref", "the page has moved on since the snapshot; take a new one");
-    let info: Omit<Described, "role" | "name">;
+    let info: Omit<Described, "role" | "name" | "state">;
     let ax: AxNode | undefined;
     try {
       info = await this.call(found, DESCRIBE);
@@ -527,7 +578,8 @@ export class Tab {
       throw new BrowserError("stale_ref", `that element is gone; take a new snapshot (${flat(message(error), 100)})`);
     }
     if (!info.connected) throw new BrowserError("stale_ref", "that element is gone; take a new snapshot");
-    return { ...info, role: ax && !ax.ignored ? axRole(ax) : "", name: ax && !ax.ignored ? axName(ax) : "" };
+    const seen = ax && !ax.ignored ? ax : null;
+    return { ...info, role: seen ? axRole(seen) : "", name: seen ? axName(seen) : "", state: seen ? axState(seen) : "" };
   }
 
   /** The focused element, wherever it is: other frames, open or closed shadow roots. */
@@ -877,18 +929,92 @@ export class Tab {
     await this.untilDialog(this.conn.send("Page.navigateToHistoryEntry", { entryId }, this.sessionId, 30_000));
   }
 
-  /** Waits until nothing is loading and the page has had a moment to react. */
-  async settle(timeoutMs = 10_000): Promise<{ loaded: boolean }> {
+  /** Waits until nothing at all is loading: pictures, counters and frames too. */
+  async loadedFully(timeoutMs: number): Promise<boolean> {
     const deadline = Date.now() + timeoutMs;
-    await sleep(120);
-    let quiet = 0;
-    while (Date.now() < deadline) {
-      if (this.dialog || this.closed || this.crashed) return { loaded: false };
+    for (let quiet = 0; Date.now() < deadline; ) {
+      if (this.dialog || this.closed || this.crashed) return false;
       quiet = this.loading.size === 0 ? quiet + 1 : 0;
-      if (quiet >= 3) return { loaded: true };
+      if (quiet >= 3) return true;
       await sleep(60);
     }
-    return { loaded: false };
+    return false;
+  }
+
+  /** Is something still coming that the page can be read without? */
+  get stillLoading(): boolean {
+    return this.loading.size > 0;
+  }
+
+  /**
+   * Waits until the page can be used: its document is here, the data asked for
+   * since `since` has come, and it has stopped changing for a moment. Pictures,
+   * counters and advertising are not waited for, and neither is a page that
+   * never stops moving. Every action looks at its target again right before it
+   * is done, so a page that changes after this is still safe to use.
+   * `waiting`: data was asked for and has not come in the time it was given.
+   */
+  async settle(timeoutMs = 10_000, since = Date.now()): Promise<{ loaded: boolean; waiting?: boolean }> {
+    const deadline = Date.now() + timeoutMs;
+    // A click needs a moment before the page it leads to starts to load.
+    const earliest = Date.now() + LEAD_MS;
+    let from: number | null = null;
+    let quietFrom = Date.now();
+    let changes = -1;
+    let waiting = false;
+    for (;;) {
+      if (this.dialog || this.closed || this.crashed) return { loaded: false };
+      const now = Date.now();
+      if (now >= deadline) return { loaded: this.readable };
+      if (!this.readable) {
+        from = null;
+        changes = -1;
+        await sleep(20);
+        continue;
+      }
+      from ??= now;
+      if (now - from < MOST_AFTER_READABLE_MS) {
+        const seen = await this.watchChanges();
+        // null: between two documents, or the page is busy.
+        if (seen === null || seen.changes !== changes) {
+          changes = seen?.changes ?? -1;
+          if (now - from < MOST_RESTLESS_MS || seen === null) quietFrom = Date.now();
+        }
+        const empty = seen !== null && !seen.words && this.loading.size > 0;
+        const { any, late } = this.awaited(since);
+        waiting ||= late;
+        if (any || empty) quietFrom = Date.now();
+      }
+      if (Date.now() - quietFrom >= QUIET_MS && Date.now() >= earliest) return { loaded: true, waiting };
+      await sleep(20);
+    }
+  }
+
+  /** Is there data on its way that was asked for since then, and may still come soon? `late`: some of the site's own took too long. */
+  private awaited(since: number): { any: boolean; late: boolean } {
+    let any = false;
+    let late = false;
+    const held = new Set(this.heldOpen.values());
+    for (const [id, { at, what, patience }] of this.asking) {
+      if (at < since || held.has(what)) continue;
+      if (Date.now() - at < patience) any = true;
+      else {
+        this.heldOpen.set(id, what);
+        this.asking.delete(id);
+        late ||= patience === LONGEST_ANSWER_MS;
+      }
+    }
+    return { any, late };
+  }
+
+  /** How often the page has changed since Clipy first asked, and whether it says anything yet. */
+  private async watchChanges(): Promise<{ changes: number; words: boolean } | null> {
+    try {
+      const { frameTree } = await this.conn.send<{ frameTree: { frame: { id: string; loaderId: string; url: string } } }>("Page.getFrameTree", {}, this.sessionId, 2_000);
+      return await this.inFrame<{ changes: number; words: boolean }>({ ...frameTree.frame, sessionId: this.sessionId, parent: null }, CHANGES);
+    } catch {
+      return null;
+    }
   }
 
   async screenshot(options: { format: "png" | "jpeg"; full?: boolean; unrecorded?: boolean }): Promise<Buffer> {
@@ -917,7 +1043,8 @@ export class Tab {
   /** The document something was last done to. */
   private usedDocument: string | null = null;
 
-  private async document(): Promise<string> {
+  /** Changes when another page is loaded into the tab. */
+  async document(): Promise<string> {
     const { frameTree } = await this.conn.send<{ frameTree: { frame: { loaderId: string } } }>("Page.getFrameTree", {}, this.sessionId, 3_000);
     return frameTree.frame.loaderId;
   }
@@ -955,6 +1082,16 @@ export class Tab {
     this.closed = true;
     await this.conn.send("Target.closeTarget", { targetId: this.targetId }, undefined, 5_000).catch(() => {});
     this.detach();
+  }
+}
+
+/** Roughly the website an address belongs to: the last two parts of its name. */
+function siteOf(url: string): string {
+  try {
+    const { hostname } = new URL(url);
+    return /^[\d.]+$|:/u.test(hostname) ? hostname : hostname.split(".").slice(-2).join(".");
+  } catch {
+    return "";
   }
 }
 
