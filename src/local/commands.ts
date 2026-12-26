@@ -92,6 +92,9 @@ export interface Io {
 /** Signals that stop a recording (or cancel the work after it) instead of killing the CLI mid-capture. */
 export const STOP_SIGNALS: readonly NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
 
+/** Said on stderr the moment a take is over. From then on a stop signal would end the work on it, not the recording. */
+export const CAPTURE_OVER = "Stopping...";
+
 /** Reads one answer from the terminal. Ctrl-C or a closed stdin rejects, so the command stops. */
 export function askTerminal(
   question: string,
@@ -740,7 +743,7 @@ export async function localCaptureRecord(opts: CaptureRecordOptions, env: LocalE
       );
     }
     if (!stopEarly) await io.waitForStop(opts.maxSeconds !== undefined ? opts.maxSeconds * 1000 : undefined);
-    io.stderr("Stopping...\n");
+    io.stderr(`${CAPTURE_OVER}\n`);
     // A second Ctrl-C or SIGTERM while the capture is being finalized must not
     // kill the CLI and strand ffmpeg or the virtual display.
     const holdSignals = io.onInterrupt(() => io.stderr("Still stopping; the take is being finalized.\n"));

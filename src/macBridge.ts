@@ -50,6 +50,10 @@ export class BridgeUnavailableError extends Error {
 }
 
 const REQUEST_TIMEOUT_MS = 15_000;
+/** The first start waits for the person to answer the app's "allow AI agents to
+ *  record?" dialog. Giving up sooner would leave a recording nobody stops when
+ *  they press Allow after that. */
+const START_TIMEOUT_MS = 180_000;
 /** stop waits for the streaming upload to hand back the share link. */
 const STOP_TIMEOUT_MS = 200_000;
 /** Clipy Local's stop waits up to 300 s for the take to be processed. */
@@ -641,7 +645,7 @@ export function bridgeRequest(
   const localApp = info.edition === "local";
   const app = bridgeAppName(info);
   const appTitle = localApp ? "Clipy Local" : "The Clipy app";
-  const timeoutMs = cmd === "stop" ? (local ? LOCAL_STOP_TIMEOUT_MS : STOP_TIMEOUT_MS) : REQUEST_TIMEOUT_MS;
+  const timeoutMs = cmd === "stop" ? (local ? LOCAL_STOP_TIMEOUT_MS : STOP_TIMEOUT_MS) : cmd === "start" ? START_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
   // The official app keeps a take on this computer only when asked, on every start.
   const payload = cmd === "start" && local && !localApp ? { ...args, local: true } : args;
   return new Promise((resolvePromise, reject) => {

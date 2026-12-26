@@ -1061,11 +1061,26 @@ ${c.bold("LOCAL")} ${c.dim("(--local: no Clipy account, nothing uploaded)")}
   ${c.dim("Want a share link anyone can watch, with no signup to watch? clipy upload <file>.")}
 
 ${c.bold("AGENTS")}
-  setup [claude|codex|cursor|windsurf|opencode] [--with-browser] [--no-plugins]
-                                    Wire Clipy into a coding agent in ONE command:
+  Three ways to install, from most to least:
+    clipy setup                     everything, the Clipy app included, no account needed
+    clipy setup claude              connects one agent to your account; no app
+    npm i -g @clipy/cli             this command only
+
+  setup [--no-app] [--yes] [--no-record] [--undo]
+                                    All of Clipy in ONE command, no account needed:
+                                    the Clipy app, this CLI, ffmpeg, on-device speech,
+                                    and the plugins or skill of every coding agent
+                                    found here. Says what it will install and waits
+                                    for Enter (--yes skips that). --no-app leaves the
+                                    app out. At the end it records your
+                                    first show and tell and opens your agent with it
+                                    (--no-record skips that). Safe to run again.
+                                    --undo removes what it installed
+  setup <claude|codex|cursor|windsurf|opencode> [--with-browser] [--no-plugins]
+                                    Connect a coding agent to your Clipy account:
                                     sign in, install the skill, and register the MCP
-                                    server in that agent's own config. Detects the
-                                    agent it is running inside when you omit the name.
+                                    server in that agent's own config. An agent that
+                                    runs setup without a name or --yes connects itself.
                                     --with-browser also starts Chrome for Clipy (the
                                     agent-owned automation browser) and installs its
                                     launcher on macOS; a browser failure never fails
@@ -1150,8 +1165,10 @@ ${c.bold("EXIT CODES")}
   "partial":null}. Branch on "code" (stable), never on the message text.
 
 ${c.bold("SETUP")}
-  ${c.bold("clipy setup claude")}   one command: sign in, install the skill, register MCP
-                       ${c.dim("(also: codex · cursor · windsurf · opencode — or omit to auto-detect)")}
+  ${c.bold("clipy setup")}          everything: the app, on-device speech and your coding agents, no account needed
+                       ${c.dim("(--no-app leaves the app out)")}
+  ${c.bold("clipy setup claude")}   one agent, no app: sign in, install the skill, register MCP
+                       ${c.dim("(also: codex · cursor · windsurf · opencode)")}
 
   Reading recordings by hand instead? ${c.bold("clipy login")}, then ${c.bold("clipy list")}.
 
@@ -8914,7 +8931,7 @@ async function cmdSetup(
       json,
       "target_detection_failed",
       "could not determine the current agent",
-      `Run clipy setup <${SETUP_TARGETS.join("|")}>.`,
+      `Run clipy setup --yes to install all of Clipy on this computer (no account needed), or clipy setup <${SETUP_TARGETS.join("|")}> to connect one agent to a Clipy account.`,
       null,
       2,
     );
@@ -9394,7 +9411,7 @@ async function cmdAgents(
 // contract changes.
 // ---------------------------------------------------------------------------
 
-const GUIDE_SCHEMA_VERSION = 26;
+const GUIDE_SCHEMA_VERSION = 27;
 
 /** The stable machine-readable failure taxonomy carried in `--json` error
  *  envelopes. Codes are the contract; messages are not. Published through the
@@ -9572,9 +9589,9 @@ function cmdGuide(json: boolean): void {
       cmdDoc("sources", "clipy sources [--x-display :N] [--json]", "List displays + windows that --source screen can capture (the Clipy Mac app's on macOS; the X display's on Linux, where listing windows needs x11-utils) — ids feed --window/--display. --json gives each entry a `source` {kind,id,title} in the SAME shape session start/record report for the resolved capture, so a caller can compare what it picked against what the camera reports without transforming either."),
       cmdDoc(
         "setup",
-        "clipy setup [claude|codex|cursor|windsurf|opencode] [--with-browser] [--no-plugins] [--json]",
-        "Wire Clipy into one coding agent in a single command: sign in if needed, install the bundled skill, and register the MCP server in that agent's own config (`claude`/`codex` through their own `mcp add`; `cursor`/`windsurf`/`opencode` by merging their JSON config, never replacing other servers). Omit the agent to auto-detect from the environment — ambiguous or unknown exits 2 rather than guessing. Re-running is safe. Successful --json output is {ok:true, target, skill:{installed,path}, mcp:{method,path,changed,alreadyPresent}, authenticated:true, restartRequired:true}. Failures use {ok:false,code,error,remediation,partial}; partial.mcp.method 'manual' means the caller must run partial.mcp.command or paste partial.mcp.snippet before setup is complete. The MCP server is read at agent startup, so the calling session will not see the tools until it restarts. --with-browser additionally provisions Chrome for Clipy, the agent-owned automation browser (see chrome): on macOS it installs the launcher app once, then it starts the instance. Its outcome is reported under a `browser` key ({ok, chrome:{appInstalled, appPath?, running, error?}}) and a browser failure never fails core setup. For claude, setup also adds the Clipy plugin marketplace (clipy-recorder/clipy) and installs its plugins at user scope (/record: record the screen and hand the AREC to Claude; /watch: watch a video; clipy-record: a Record button above the prompt) through Claude Code's own `claude plugin` commands; --no-plugins skips this. Its outcome is reported under a `plugins` key ({ok, marketplace:{added,error?}, plugins:[{name,installed,alreadyInstalled,error?}], command?}), `command` being what to run by hand, and a plugin failure never fails core setup.",
-        ["--with-browser", "--no-plugins", "--json"],
+        "clipy setup [--no-app] [--yes] [--no-record] [--undo] [--json] | clipy setup <claude|codex|cursor|windsurf|opencode> [--with-browser] [--no-plugins] [--json]",
+        "Without an agent name, for a person at a terminal or with --yes: sets up all of Clipy on this computer with no account. Installs the released Clipy desktop app (macOS 13+, Windows 10+, Linux x86_64; checked against Clipy's updater signature before anything runs) and opens it, the clipy command, ffmpeg, on-device speech, and for each coding agent found here the Clipy skill (Claude Code also gets the /record, /watch and Record button plugins). It lists what it will install, with the app's version and size, and waits for Enter; --no-app leaves the desktop app out; --yes skips the question, and an agent passes it only when the user asked for this setup. Running it again changes nothing that is there. At a terminal it ends with a first recording that it hands to the agent (--no-record skips it). macOS permissions and the app's own setup window are the person's clicks: an agent relays them. --undo removes what setup installed, and nothing that was there before (asks first; --yes skips the question). --yes --json returns {ok, mode:'all', steps:[{id, name, status:'installed'|'present'|'skipped'|'failed', detail, fix?}], undo}; --undo --yes --json returns {ok, mode:'undo', removed:[{what, error?}]}. Exit 1 when a step failed. With an agent name (this never installs the app): wire Clipy into one coding agent in a single command: sign in if needed, install the bundled skill, and register the MCP server in that agent's own config (`claude`/`codex` through their own `mcp add`; `cursor`/`windsurf`/`opencode` by merging their JSON config, never replacing other servers). With neither a name nor --yes, an agent's own run is auto-detected from the environment; ambiguous or unknown exits 2 rather than guessing. Re-running is safe. Successful --json output is {ok:true, target, skill:{installed,path}, mcp:{method,path,changed,alreadyPresent}, authenticated:true, restartRequired:true}. Failures use {ok:false,code,error,remediation,partial}; partial.mcp.method 'manual' means the caller must run partial.mcp.command or paste partial.mcp.snippet before setup is complete. The MCP server is read at agent startup, so the calling session will not see the tools until it restarts. --with-browser additionally provisions Chrome for Clipy, the agent-owned automation browser (see chrome): on macOS it installs the launcher app once, then it starts the instance. Its outcome is reported under a `browser` key ({ok, chrome:{appInstalled, appPath?, running, error?}}) and a browser failure never fails core setup. For claude, setup also adds the Clipy plugin marketplace (clipy-recorder/clipy) and installs its plugins at user scope (/record: record the screen and hand the AREC to Claude; /watch: watch a video; clipy-record: a Record button above the prompt) through Claude Code's own `claude plugin` commands; --no-plugins skips this. Its outcome is reported under a `plugins` key ({ok, marketplace:{added,error?}, plugins:[{name,installed,alreadyInstalled,error?}], command?}), `command` being what to run by hand, and a plugin failure never fails core setup.",
+        ["--no-app", "--yes", "--no-record", "--undo", "--with-browser", "--no-plugins", "--json"],
       ),
       cmdDoc("agents", "clipy agents <status|install|uninstall> <claude|codex|cursor|windsurf|opencode>", "Skill file only — does NOT register MCP. `clipy setup` is the one-command form; install needs no account; with no key configured, a person at a terminal is then offered an optional sign-in to hosted Clipy"),
       cmdDoc(
@@ -9763,6 +9780,7 @@ async function main(): Promise<void> {
       "no-browser": { type: "boolean", default: false },
       "with-browser": { type: "boolean", default: false },
       "no-plugins": { type: "boolean", default: false },
+      undo: { type: "boolean", default: false },
       port: { type: "string" },
       foreground: { type: "boolean", default: false },
       instance: { type: "string" },
@@ -9903,6 +9921,7 @@ async function main(): Promise<void> {
       agent: { type: "string" },
       mode: { type: "string" },
       "no-record": { type: "boolean", default: false },
+      "no-app": { type: "boolean", default: false },
       screen: { type: "boolean", default: false },
       "keep-text": { type: "boolean", default: false },
       "api-key-env": { type: "string" },
@@ -10496,9 +10515,25 @@ async function main(): Promise<void> {
     case "playwright-path":
       await cmdPlaywrightPath(json);
       return;
-    case "setup":
+    case "setup": {
+      const [yes, undo] = [values.yes === true, values.undo === true];
+      // No agent named: a person gets the whole computer set up, and so does
+      // --yes. An agent or script that says neither keeps the older form,
+      // which wires the agent it runs in.
+      const person = !json && process.stdout.isTTY && !isAutomatedRun(process.env) && values["with-browser"] !== true;
+      if (undo || (!rest[0] && (yes || person))) {
+        const { cmdOneSetup } = await import("./oneSetupCmd.js");
+        const { env: local } = await localMode();
+        const files = { receiptPath: join(dirname(configPath()), "setup.json"), skill: CLIPY_SKILL_MD };
+        await cmdOneSetup(
+          { apiUrl: ctx.apiUrl, version: VERSION, setup: realSetupEnv(), local, printJson, ...files },
+          { json, yes, undo, app: values["no-app"] !== true, record: values["no-record"] !== true },
+        );
+        return;
+      }
       await cmdSetup(ctx, rest[0], json, values["with-browser"] === true, values["no-plugins"] !== true);
       return;
+    }
     case "chrome":
       await cmdChrome(rest[0], json, values.port as string | undefined, values.foreground === true, values.instance as string | undefined, values.yes === true);
       return;
