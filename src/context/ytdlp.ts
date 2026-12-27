@@ -23,11 +23,12 @@ import { createWriteStream } from "node:fs";
  * to external breakage" and names nightly "the recommended channel for regular
  * users" — and YouTube-side breakage in 2026 has repeatedly been fixed the same
  * week it appeared. A stable pin means shipping known-broken extraction for
- * weeks. See docs/research/2026-07-29-ytdlp-403-fallbacks.md §4.
+ * weeks.
  */
 const RELEASE_BASE = "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download";
 /** Past this, our managed copy is refreshed before it is used. */
 const MAX_BINARY_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const STDOUT_CAP = 16 * 1024 * 1024;
 const STDERR_CAP = 16_384;
 
 export function clipyBinDir(): string {
@@ -66,8 +67,10 @@ export interface RunResult {
 function run(bin: string, args: string[], timeoutMs: number): Promise<RunResult> {
   return new Promise((resolveRun, reject) => {
     const child = spawn(bin, args, { stdio: ["ignore", "pipe", "pipe"] });
-    let stdout = "";
-    let stderr = "";
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
@@ -75,10 +78,16 @@ function run(bin: string, args: string[], timeoutMs: number): Promise<RunResult>
     }, timeoutMs);
 
     child.stdout.on("data", (d: Buffer) => {
-      stdout += d.toString("utf8");
+      if (stdoutBytes >= STDOUT_CAP) return;
+      const slice = d.length > STDOUT_CAP - stdoutBytes ? d.subarray(0, STDOUT_CAP - stdoutBytes) : d;
+      stdoutChunks.push(slice);
+      stdoutBytes += slice.length;
     });
     child.stderr.on("data", (d: Buffer) => {
-      if (stderr.length < STDERR_CAP) stderr += d.toString("utf8").slice(0, STDERR_CAP - stderr.length);
+      if (stderrBytes >= STDERR_CAP) return;
+      const slice = d.length > STDERR_CAP - stderrBytes ? d.subarray(0, STDERR_CAP - stderrBytes) : d;
+      stderrChunks.push(slice);
+      stderrBytes += slice.length;
     });
     child.on("error", (e) => {
       clearTimeout(timer);
@@ -90,7 +99,11 @@ function run(bin: string, args: string[], timeoutMs: number): Promise<RunResult>
         reject(new Error(`${bin} timed out after ${Math.round(timeoutMs / 1000)}s`));
         return;
       }
-      resolveRun({ code, stdout, stderr });
+      resolveRun({
+        code,
+        stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+        stderr: Buffer.concat(stderrChunks).toString("utf8"),
+      });
     });
   });
 }

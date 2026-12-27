@@ -1211,6 +1211,12 @@ async function loginWithBrowser(ctx: Ctx, manual: boolean, scopes?: string[]): P
 async function loginWithPaste(ctx: Ctx, keyFlag: string): Promise<void> {
   let key = keyFlag;
   if (!key) {
+    if (!process.stdin.isTTY) {
+      die(
+        `no interactive terminal to read an API key. Pass ${c.bold("clipy login --key <clipy_sk_live_…>")} or set CLIPY_API_KEY.`,
+        2,
+      );
+    }
     key = await promptHidden(`Paste your Clipy API key (from ${ctx.apiUrl}/settings/api-keys): `);
   }
   if (!key.startsWith("clipy_sk_live_")) {
@@ -1281,14 +1287,32 @@ function promptVisible(question: string): Promise<string> {
 }
 
 function promptHidden(question: string): Promise<string> {
-  return new Promise((resolvePrompt) => {
+  return new Promise((resolvePrompt, rejectPrompt) => {
     const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: true });
     const anyRl = rl as unknown as { _writeToOutput?: (s: string) => void; output?: NodeJS.WritableStream };
+    const origWrite = anyRl._writeToOutput;
+    let settled = false;
+    const restore = (): void => {
+      anyRl._writeToOutput = origWrite;
+    };
+    rl.on("SIGINT", () => {
+      rl.close();
+    });
+    rl.on("close", () => {
+      restore();
+      if (!settled) {
+        settled = true;
+        process.stdout.write("\n");
+        rejectPrompt(new Error("login cancelled"));
+      }
+    });
     process.stdout.write(question);
     // Mute echoed input so the key isn't visible / in scrollback.
     anyRl._writeToOutput = () => {};
     rl.question("", (answer) => {
-      anyRl._writeToOutput = undefined as unknown as (s: string) => void;
+      if (settled) return;
+      settled = true;
+      restore();
       process.stdout.write("\n");
       rl.close();
       resolvePrompt(answer.trim());
@@ -9661,15 +9685,26 @@ async function cmdTranscriptReplace(
     die("replace file must be JSON: {segments:[{start,end,text}...]} or {plaintext:\"...\"}", 2);
   }
   const key = requireKey(ctx);
-  const res = await fetch(`${ctx.apiUrl}/api/v1/recordings/${pid}/transcript`, {
-    method: "PUT",
-    headers: {
-      Authorization: `Bearer ${key}`,
-      "Content-Type": "application/json",
-      "User-Agent": `clipy-cli/${VERSION}`,
-    },
-    body: JSON.stringify({ ...payload, expectedRevision: revision }),
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${ctx.apiUrl}/api/v1/recordings/${pid}/transcript`, {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${key}`,
+        "Content-Type": "application/json",
+        "User-Agent": `clipy-cli/${VERSION}`,
+      },
+      body: JSON.stringify({ ...payload, expectedRevision: revision }),
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
+  } catch (e) {
+    const err = e as Error;
+    die(
+      err.name === "TimeoutError" || err.name === "AbortError"
+        ? `Clipy API request timed out after ${Math.round(FETCH_TIMEOUT_MS / 1000)}s`
+        : err.message,
+    );
+  }
   const text = await res.text();
   let body: Json = {};
   try {
@@ -9914,7 +9949,10 @@ async function main(): Promise<void> {
       ["record", "session", "proof", "sources", "local", "models", "speech", "mark", "chapter", "guide", "doctor", "computer", "do"].includes(command) ||
       (command === "context" && rest[0] === "import");
     if (!localCapable) {
-      die(`--local does not apply to \`clipy ${command}${command === "context" && rest[0] ? ` ${rest[0]}` : ""}\`. It works with record, session, proof, do, computer, context import and sources.`, 2);
+      die(
+        `--local does not apply to \`clipy ${command}${command === "context" && rest[0] ? ` ${rest[0]}` : ""}\`. It works with record, session, proof, do, computer, context import, sources, mark, chapter, local, models, speech, guide and doctor.`,
+        2,
+      );
     }
   }
 
@@ -9922,8 +9960,12 @@ async function main(): Promise<void> {
   const stringList = (v: unknown): string[] =>
     (Array.isArray(v) ? v : v == null ? [] : [v]).map((item) => String(item).trim());
   const num = (v: unknown, dflt: number): number => {
-    const n = parseInt(String(v ?? ""), 10);
-    return Number.isFinite(n) && n > 0 ? n : dflt;
+    if (v === undefined || v === null) return dflt;
+    const raw = String(v).trim();
+    if (!/^\d+$/.test(raw)) die(`expected a positive integer, got "${raw}"`, 2);
+    const n = Number.parseInt(raw, 10);
+    if (!Number.isSafeInteger(n) || n <= 0) die(`expected a positive integer, got "${raw}"`, 2);
+    return n;
   };
 
   // Auth-capture flags seed a logged-in session into headless web capture; they
@@ -9981,10 +10023,11 @@ async function main(): Promise<void> {
     die(`--diagnostics must be off, errors or all (got "${raw}")`, 2);
   };
   const webAudioGuard =
-    "--mic/--no-system-audio apply to --source mac-screen only — headless web captures record no audio at all, so there is nothing to turn on or off";
+    "--mic/--no-system-audio apply to --source screen/mac-screen (and `record --local`) — headless web captures record no audio at all, so there is nothing to turn on or off";
   const linuxAudioGuard =
     "--mic/--no-system-audio: Linux screen recordings are silent for now (narrate with clipy mark); drop the audio flag";
-  const macAuthGuard = "auth state (--storage-state/--user-data-dir/--cookie/--local-storage/--init-script) applies to headless web capture — --source mac-screen records the real, already-logged-in screen";
+  const macAuthGuard =
+    "auth state (--storage-state/--user-data-dir/--cookie/--local-storage/--init-script) applies to headless web capture — --source screen/mac-screen records the real, already-logged-in screen";
 
   // Usage errors for the library commands honour --json like their API
   // errors do: one {ok:false, code:"usage_error", …} object on stdout.
@@ -10717,7 +10760,7 @@ async function main(): Promise<void> {
       }
       const url = (values.url as string | undefined)?.trim() || rest[0];
       if (!url) {
-        die("usage: clipy record --url <http(s) url> [--for <sec>] [--name <title>] [--viewports <list>] [--source web|mac-screen] [--wait]", 2);
+        die("usage: clipy record --url <http(s) url> [--for <sec>] [--name <title>] [--viewports <list>] [--source web|screen|mac-screen] [--wait]", 2);
       }
       const noteFlags = (values.note as string[] | undefined) ?? [];
       await cmdRecord(ctx, {

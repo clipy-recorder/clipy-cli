@@ -212,8 +212,6 @@ interface Escalation {
  * extractor's argument and format 18 is one of its itags — so no other provider
  * may borrow it: on a non-YouTube URL these turn a retriable failure into
  * "Requested format is not available", which classifies as fatal.
- *
- * The reasoning behind each rung is in docs/research/2026-07-29-ytdlp-403-fallbacks.md §3.
  */
 const YOUTUBE_ESCALATIONS: Escalation[] = [
   {

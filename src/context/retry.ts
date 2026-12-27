@@ -131,7 +131,7 @@ export const BASELINE_DOWNLOAD_ARGS = [
  * These three need no PO token and (for tv/android_vr) no JS runtime, unlike
  * `android`, which is PO-token-gated and is NOT in yt-dlp's default set —
  * falling back to it moves away from token-free clients rather than toward
- * them. See docs/research/2026-07-29-ytdlp-403-fallbacks.md §2.
+ * them.
  */
 export const TOKEN_FREE_CLIENT_ARGS = [
   "--extractor-args",

@@ -5,9 +5,9 @@
  *
  * Source: oss/packages/{moments,config,capture,transcribe}/src (Apache-2.0),
  * after oss/scripts/sync-from-monorepo.mjs has generated the files those
- * packages copy from lib/. Destination: cli/src/local/vendor/<pkg>/, which is
- * gitignored here and rewritten on every build, the same way
- * sync-context-core.mjs handles lib/context-core.
+ * packages copy from lib/. Destination: cli/src/local/vendor/<pkg>/, checked
+ * in for the standalone mirror repo and rewritten on every build when `oss/`
+ * is present, the same way sync-context-core.mjs handles lib/context-core.
  *
  * Every copy gets an SPDX header (the CLI itself is MIT; these files stay
  * Apache-2.0, see LICENSE-APACHE) and a GENERATED line, and its cross-package

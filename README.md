@@ -1,8 +1,8 @@
 # @clipy/cli
 
 [![npm version](https://img.shields.io/npm/v/%40clipy%2Fcli)](https://www.npmjs.com/package/@clipy/cli)
-[![license: MIT](https://img.shields.io/npm/l/%40clipy%2Fcli)](https://github.com/clipy-recorder/clipy-cli/blob/main/LICENSE)
-[![node >= 18](https://img.shields.io/node/v/%40clipy%2Fcli)](https://www.npmjs.com/package/@clipy/cli)
+[![license: MIT AND Apache-2.0](https://img.shields.io/npm/l/%40clipy%2Fcli)](https://github.com/clipy-recorder/clipy-cli/blob/main/LICENSE)
+[![node >= 18.17](https://img.shields.io/node/v/%40clipy%2Fcli)](https://www.npmjs.com/package/@clipy/cli)
 
 The [Clipy](https://clipy.online) command line. List, search, and read your screen
 recordings (transcripts, AI summaries, key moments) from the terminal, download the
@@ -210,7 +210,7 @@ The extension's bug capture attaches console messages, uncaught errors, network
 requests and the browser environment to a recording. Read them from the terminal:
 
 ```sh
-clipy diagnostics 3kelcef8wo8h --errors                 # console errors, exceptions, failed requests
+clipy diagnostics 3kelcef8wo8h --errors                 # console errors, exceptions, failed requests (alias: logs)
 clipy diagnostics 3kelcef8wo8h --network --status 5xx    # only server errors
 clipy diagnostics 3kelcef8wo8h --console --levels warn,error --json
 ```

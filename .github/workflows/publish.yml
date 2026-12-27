@@ -26,6 +26,8 @@ jobs:
           # and npm sends that instead of using OIDC.
       - run: npm ci
       - run: npm run build
+      - name: Run core tests (no browser/ffmpeg required)
+        run: npm run test:auth && npm run test:memory && npm run test:library && npm run test:setup && node scripts/act-safety.test.mjs && node scripts/bridge-paths.test.mjs
       # Trusted publishing needs npm 11.5.1 or later.
       - run: npm install -g npm@11
       - run: |

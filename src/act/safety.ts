@@ -302,7 +302,7 @@ const SYSTEM_APPS =
 const VAULT_APPS =
   /(?:1password|bitwarden|lastpass|dashlane|keepass(?:xc)?|keychain access|^passwords$|proton pass|enpass|nordpass|seahorse|kwalletmanager|credential manager)/iu;
 const CHAT_APPS =
-  /(?:slack|messages|whatsapp|telegram|discord|teams|signal|messenger|wechat|line|skype|mail|outlook|thunderbird|geary|evolution|element|mattermost|zulip|intercom|linkedin|gmail)/iu;
+  /(?:^|[^\p{L}\p{N}])(?:slack|messages|whatsapp|telegram|discord|teams|signal|messenger|wechat|line|skype|mail|outlook|thunderbird|geary|evolution|element|mattermost|zulip|intercom|linkedin|gmail)(?:$|[^\p{L}\p{N}])/iu;
 const CHAT_FIELD = /(?:message|reply|comment|chat|compose|say something|type here|what's happening|post|email body|note to)/iu;
 const SEARCH_FIELD =
   /(?:search|filter|find|address|url|location|look ?up|go to|query|buscar|suche|recherch|rechercher|поиск|搜索|検索|검색)/iu;

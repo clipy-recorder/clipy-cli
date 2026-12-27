@@ -21,7 +21,7 @@
 
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { hostname } from "node:os";
 import { openUrl } from "./openUrl.js";
 
@@ -160,11 +160,13 @@ function waitForCallback(args: CallbackArgs): Promise<{ code: string }> {
   const { state, timeoutMs, log, open } = args;
   return new Promise<{ code: string }>((resolve, reject) => {
     let settled = false;
+    let settledPage: () => string = pageError;
     const server = createServer(handleRequest);
 
-    const finish = (fn: () => void): void => {
+    const finish = (page: () => string, fn: () => void): void => {
       if (settled) return;
       settled = true;
+      settledPage = page;
       clearTimeout(timer);
       process.removeListener("SIGINT", onSigint);
       server.close();
@@ -172,7 +174,7 @@ function waitForCallback(args: CallbackArgs): Promise<{ code: string }> {
     };
 
     const timer = setTimeout(() => {
-      finish(() =>
+      finish(pageError, () =>
         reject(
           new Error(
             `timed out after ${Math.round(timeoutMs / 1000)}s waiting for browser approval`,
@@ -181,7 +183,7 @@ function waitForCallback(args: CallbackArgs): Promise<{ code: string }> {
       );
     }, timeoutMs);
 
-    const onSigint = (): void => finish(() => reject(new Error("login cancelled")));
+    const onSigint = (): void => finish(pageDenied, () => reject(new Error("login cancelled")));
     process.once("SIGINT", onSigint);
 
     function handleRequest(req: IncomingMessage, res: ServerResponse): void {
@@ -198,20 +200,25 @@ function waitForCallback(args: CallbackArgs): Promise<{ code: string }> {
         return;
       }
       if (settled) {
-        // Double callback — first one already won; just render a friendly page.
-        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(pageSuccess());
+        // Double callback — first one already won; replay its actual outcome page.
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(settledPage());
         return;
       }
-      if (url.searchParams.get("state") !== state) {
+      const receivedState = Buffer.from(url.searchParams.get("state") ?? "", "utf8");
+      const expectedState = Buffer.from(state, "utf8");
+      const stateOk =
+        receivedState.length === expectedState.length &&
+        timingSafeEqual(receivedState, expectedState);
+      if (!stateOk) {
         // State mismatch = possible CSRF/injection. Fail the whole flow.
         res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" }).end(pageError());
-        finish(() => reject(new Error("state mismatch on the login callback — aborting for safety")));
+        finish(pageError, () => reject(new Error("state mismatch on the login callback — aborting for safety")));
         return;
       }
       const error = url.searchParams.get("error");
       if (error) {
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(pageDenied());
-        finish(() =>
+        finish(pageDenied, () =>
           reject(
             new Error(
               error === "access_denied"
@@ -225,15 +232,15 @@ function waitForCallback(args: CallbackArgs): Promise<{ code: string }> {
       const code = url.searchParams.get("code");
       if (!code) {
         res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" }).end(pageError());
-        finish(() => reject(new Error("login callback was missing the authorization code")));
+        finish(pageError, () => reject(new Error("login callback was missing the authorization code")));
         return;
       }
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(pageSuccess());
-      finish(() => resolve({ code }));
+      finish(pageSuccess, () => resolve({ code }));
     }
 
     server.on("error", (e: NodeJS.ErrnoException) => {
-      finish(() =>
+      finish(pageError, () =>
         reject(new Error(`could not start the local login listener (${e.code ?? e.message})`)),
       );
     });
@@ -241,7 +248,7 @@ function waitForCallback(args: CallbackArgs): Promise<{ code: string }> {
     server.listen(0, "127.0.0.1", () => {
       const addr = server.address() as AddressInfo | null;
       if (!addr || typeof addr === "string") {
-        finish(() => reject(new Error("could not determine the local login listener port")));
+        finish(pageError, () => reject(new Error("could not determine the local login listener port")));
         return;
       }
       Promise.resolve(open(addr.port)).catch((e: Error) => {
@@ -283,6 +290,7 @@ async function exchangeCode(
     // 5xx is transient → retry once. 4xx (consumed-code 400, rate-limit 429)
     // is terminal — the code is single-use, so retrying can only ever 400.
     if (res.status >= 500 && attempt === 1) {
+      await res.body?.cancel().catch(() => {});
       lastError = new Error(`the key exchange failed (HTTP ${res.status})`);
       continue;
     }
@@ -298,7 +306,11 @@ async function exchangeCode(
         typeof body.error === "string" && body.error
           ? body.error
           : `the key exchange failed (HTTP ${res.status})`;
-      throw new Error(msg);
+      const note =
+        attempt === 2 && lastError && res.status === 400
+          ? ` (after retrying ${lastError.message}; the first attempt may already have consumed the code)`
+          : "";
+      throw new Error(`${msg}${note}`);
     }
     const apiKey = typeof body.apiKey === "string" ? body.apiKey : "";
     if (!apiKey) throw new Error("the login response did not include an API key");

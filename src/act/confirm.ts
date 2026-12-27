@@ -103,12 +103,15 @@ export function promptPlan(
   }
   if (platform === "win32") {
     const root = env.SystemRoot || env.SYSTEMROOT || "C:\\Windows";
-    // MessageBox: Yes/No, warning icon, No is the default, above other windows.
+    // MessageBox: Yes/No, warning icon, No is the default, above other windows,
+    // dismissed automatically by a WinForms timer when timeoutMs expires.
+    const timeoutMsSafe = Math.max(1000, Math.round(timeoutMs));
     const script =
       "Add-Type -AssemblyName System.Windows.Forms;" +
-      "$o=New-Object System.Windows.Forms.Form;$o.TopMost=$true;" +
-      "$r=[System.Windows.Forms.MessageBox]::Show($o,$env:CLIPY_ASK_TEXT,$env:CLIPY_ASK_TITLE,'YesNo','Warning','Button2');" +
-      "if($r -eq 'Yes'){'yes'}else{'no'}";
+      "$o=New-Object System.Windows.Forms.Form;$o.TopMost=$true;$o.ShowInTaskbar=$false;" +
+      `$t=New-Object System.Windows.Forms.Timer;$t.Interval=${timeoutMsSafe};` +
+      "$t.Add_Tick({$t.Stop();$o.Close()});$t.Start();" +
+      "try{$r=[System.Windows.Forms.MessageBox]::Show($o,$env:CLIPY_ASK_TEXT,$env:CLIPY_ASK_TITLE,'YesNo','Warning','Button2');if($r -eq 'Yes'){'yes'}else{'no'}}finally{$t.Stop();$t.Dispose();$o.Dispose()}";
     return {
       command: join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
       args: ["-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
@@ -138,9 +141,11 @@ export function promptPlan(
   }
   const kdialog = find("kdialog");
   if (kdialog) {
+    // Prefix leading "-" so kdialog cannot parse a crafted agent name as a flag.
+    const safeText = text.startsWith("-") ? ` ${text}` : text;
     return {
       command: kdialog,
-      args: ["--title", CONFIRM_TITLE, "--yes-label", YES, "--no-label", NO, "--warningyesno", text],
+      args: ["--title", CONFIRM_TITLE, "--yes-label", YES, "--no-label", NO, "--warningyesno", safeText],
       yes: (code) => code === 0,
     };
   }
