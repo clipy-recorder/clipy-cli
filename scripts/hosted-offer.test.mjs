@@ -28,6 +28,8 @@ const KEY = "clipy_sk_live_offer_test";
 const hasTerminal =
   process.platform !== "win32" && spawnSync("python3", ["-c", "import pty; pty.openpty()"]).status === 0;
 const onTerminal = { skip: hasTerminal ? false : "needs python3 and a pseudo-terminal" };
+const hasFfmpeg = spawnSync("ffmpeg", ["-version"]).status === 0;
+const withFfmpeg = { skip: hasFfmpeg ? false : "needs ffmpeg" };
 
 /** Runs a command with a clean environment, so the test's own CI or agent variables stay out. */
 function run(cmd, env = {}) {
@@ -91,7 +93,7 @@ function importer() {
   };
 }
 
-test("the first video carries one note for the user, outside the video's own files", () => {
+test("the first video carries one note for the user, outside the video's own files", withFfmpeg, () => {
   const run = importer();
   const first = JSON.parse(run());
   assert.deepEqual(Object.keys(first.notice), ["from", "for", "text"]);
@@ -102,13 +104,13 @@ test("the first video carries one note for the user, outside the video's own fil
   assert.equal("notice" in JSON.parse(run()), false, "shown once, not on every video");
 });
 
-test("without --json the note is labelled as Clipy's and also shows once", () => {
+test("without --json the note is labelled as Clipy's and also shows once", withFfmpeg, () => {
   const run = importer();
   assert.match(run([]), /A note from Clipy for the user, not part of the video: Want to try hosted Clipy/);
   assert.doesNotMatch(run([]), /A note from Clipy/);
 });
 
-test("signed-in people, CI and the /watch plugins' hosts never get the note, and do not use it up", () => {
+test("signed-in people, CI and the /watch plugins' hosts never get the note, and do not use it up", withFfmpeg, () => {
   const run = importer();
   for (const env of [{ CLIPY_API_KEY: KEY }, { CI: "true" }, { CLAUDECODE: "1" }, { GEMINI_CLI: "1" }]) {
     assert.equal("notice" in JSON.parse(run(["--json"], env)), false, JSON.stringify(env));
