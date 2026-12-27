@@ -98,17 +98,45 @@ export class SpeechEngineInstallError extends Error {
 interface Command {
   cmd: string;
   args: string[];
-  shell: boolean;
+  /** Windows fallback through cmd.exe with shell: false and strict quoting. */
+  cmdExe?: boolean;
 }
 
 /**
- * npm, run with this same Node: the npm that ships next to it, CLIPY_NPM
- * (an executable or an npm-cli.js), or `npm` on the PATH.
+ * Quotes one argument for `cmd.exe /d /v:off /s /c "..."`. Refuses characters
+ * that cmd.exe cannot safely treat as literal inside double quotes (quotes,
+ * newlines, NUL, and `%` which cmd.exe expands even inside double quotes).
+ */
+export function quoteCmdArg(value: string): string {
+  if (/["\r\n\0%]/.test(value)) {
+    throw new SpeechEngineInstallError(
+      `unsafe character in Windows command argument: cannot run npm.cmd safely with "${value}"`,
+    );
+  }
+  return `"${value}"`;
+}
+
+function findNpmCliOnPath(env: NodeJS.ProcessEnv): string | null {
+  const pathVar = env.PATH ?? env.Path ?? "";
+  for (const rawDir of pathVar.split(";")) {
+    const dir = rawDir.trim().replace(/^"(.*)"$/, "$1");
+    if (!dir) continue;
+    const cli = join(dir, "node_modules", "npm", "bin", "npm-cli.js");
+    if (existsSync(cli)) return cli;
+  }
+  return null;
+}
+
+/**
+ * npm, run with this same Node: CLIPY_NPM (an executable or an npm-cli.js),
+ * the npm that ships next to Node (or alongside npm.cmd on Windows PATH), or
+ * `npm` on PATH. Avoids `shell: true` so arguments are never re-parsed by a
+ * shell (and avoids Node DEP0190).
  */
 export function npmCommand(env: NodeJS.ProcessEnv = process.env): Command {
   const override = env.CLIPY_NPM?.trim();
   if (override) {
-    return /\.[cm]?js$/.test(override) ? { cmd: process.execPath, args: [override], shell: false } : { cmd: override, args: [], shell: false };
+    return /\.[cm]?js$/.test(override) ? { cmd: process.execPath, args: [override] } : { cmd: override, args: [] };
   }
   let nodeDir = dirname(process.execPath);
   try {
@@ -117,16 +145,41 @@ export function npmCommand(env: NodeJS.ProcessEnv = process.env): Command {
     // keep the unresolved folder
   }
   for (const cli of [join(nodeDir, "..", "lib", "node_modules", "npm", "bin", "npm-cli.js"), join(nodeDir, "node_modules", "npm", "bin", "npm-cli.js")]) {
-    if (existsSync(cli)) return { cmd: process.execPath, args: [cli], shell: false };
+    if (existsSync(cli)) return { cmd: process.execPath, args: [cli] };
   }
-  // npm.cmd only starts through a shell on Windows.
-  return process.platform === "win32" ? { cmd: "npm.cmd", args: [], shell: true } : { cmd: "npm", args: [], shell: false };
+  if (process.platform === "win32") {
+    const pathCli = findNpmCliOnPath(env);
+    if (pathCli) return { cmd: process.execPath, args: [pathCli] };
+    return { cmd: "npm.cmd", args: [], cmdExe: true };
+  }
+  return { cmd: "npm", args: [] };
 }
 
 function run(command: Command, args: string[], cwd: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<{ code: number | null; stderr: string }> {
   return new Promise((resolveRun, reject) => {
-    const all = [...command.args, ...args].map((a) => (command.shell ? `"${a}"` : a));
-    const child = spawn(command.cmd, all, { cwd, env, shell: command.shell, stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
+    let spawnCmd = command.cmd;
+    let spawnArgs = [...command.args, ...args];
+    let verbatim = false;
+    if (command.cmdExe) {
+      let cmdLine: string;
+      try {
+        cmdLine = [command.cmd, ...spawnArgs].map(quoteCmdArg).join(" ");
+      } catch (error) {
+        reject(error);
+        return;
+      }
+      spawnCmd = env.ComSpec || env.COMSPEC || "cmd.exe";
+      spawnArgs = ["/d", "/v:off", "/s", "/c", `"${cmdLine}"`];
+      verbatim = true;
+    }
+    const child = spawn(spawnCmd, spawnArgs, {
+      cwd,
+      env,
+      shell: false,
+      windowsVerbatimArguments: verbatim,
+      stdio: ["ignore", "ignore", "pipe"],
+      windowsHide: true,
+    });
     let stderr = "";
     child.stderr?.on("data", (d) => {
       if (stderr.length < 64_000) stderr += String(d);
@@ -206,7 +259,7 @@ export async function installSpeechEngine(
     if (!entry) throw new SpeechEngineInstallError(`npm finished but ${SPEECH_ENGINE_PACKAGE} is missing from ${staging}`);
     // Load it in a child: the native part (sherpa-onnx-<platform>-<arch>) must
     // be there and start on this machine, and a crash must not take the CLI down.
-    const check = await run({ cmd: process.execPath, args: [], shell: false }, ["-e", "require(process.argv[1])", entry], staging, env, options.signal);
+    const check = await run({ cmd: process.execPath, args: [] }, ["-e", "require(process.argv[1])", entry], staging, env, options.signal);
     if (check.code !== 0) {
       throw new SpeechEngineInstallError(
         `the speech engine was downloaded but does not load on this machine (${process.platform}-${process.arch}): ${firstLines(check.stderr, 1) || `exit code ${check.code}`}`,

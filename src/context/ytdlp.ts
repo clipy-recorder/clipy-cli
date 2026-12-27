@@ -8,6 +8,7 @@
  */
 
 import { spawn } from "node:child_process";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -107,9 +108,50 @@ function installFailure(url: string, reason: string): Error {
   );
 }
 
+/**
+ * Parses a standard SHA2-256SUMS manifest and returns the lowercase 64-char hex
+ * digest for `asset`, or null if absent or malformed.
+ */
+export function parseSha256Sums(text: string, asset: string): string | null {
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const match = /^([a-fA-F0-9]{64})\s+\*?(.+)$/.exec(line);
+    if (!match) continue;
+    const file = match[2].trim().replace(/^\.\//, "");
+    if (file === asset) return match[1].toLowerCase();
+  }
+  return null;
+}
+
+async function fetchExpectedSha256(asset: string): Promise<string> {
+  const sumsUrl = `${RELEASE_BASE}/SHA2-256SUMS`;
+  let res: Response;
+  try {
+    res = await fetch(sumsUrl, { redirect: "follow", signal: AbortSignal.timeout(30_000) });
+  } catch (e) {
+    throw installFailure(sumsUrl, `could not fetch checksums (${(e as Error).message}). Check your network or proxy.`);
+  }
+  if (!res.ok) throw installFailure(sumsUrl, `fetching checksums returned HTTP ${res.status}`);
+  const expected = parseSha256Sums(await res.text(), asset);
+  if (!expected) {
+    throw installFailure(sumsUrl, `SHA2-256SUMS did not contain a valid SHA-256 digest for ${asset}`);
+  }
+  return expected;
+}
+
+async function sha256File(path: string): Promise<string> {
+  const hash = createHash("sha256");
+  hash.update(readFileSync(path));
+  return hash.digest("hex");
+}
+
 async function install(notify: (msg: string) => void): Promise<string> {
-  const url = `${RELEASE_BASE}/${assetName()}`;
+  const asset = assetName();
+  const url = `${RELEASE_BASE}/${asset}`;
   notify(`yt-dlp is not installed. Downloading it into ${clipyBinDir()} (from ${url}) — Clipy keeps its own copy and never installs system-wide.`);
+
+  const expectedSha256 = await fetchExpectedSha256(asset);
 
   mkdirSync(clipyBinDir(), { recursive: true });
   const target = managedPath();
@@ -117,17 +159,23 @@ async function install(notify: (msg: string) => void): Promise<string> {
 
   let res: Response;
   try {
-    res = await fetch(url, { redirect: "follow" });
+    res = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(120_000) });
   } catch (e) {
     throw installFailure(url, `the download could not start (${(e as Error).message}). Check your network or proxy.`);
   }
   if (!res.ok || !res.body) throw installFailure(url, `the download returned HTTP ${res.status}`);
   try {
     await pipeline(Readable.fromWeb(res.body as Parameters<typeof Readable.fromWeb>[0]), createWriteStream(tmp));
+    const actualSha256 = await sha256File(tmp);
+    const a = Buffer.from(actualSha256, "hex");
+    const b = Buffer.from(expectedSha256, "hex");
+    if (a.length !== b.length || !timingSafeEqual(a, b)) {
+      throw new Error(`SHA-256 checksum mismatch (expected ${expectedSha256}, got ${actualSha256})`);
+    }
     renameSync(tmp, target);
   } catch (e) {
     rmSync(tmp, { force: true });
-    throw installFailure(url, `writing the binary failed (${(e as Error).message})`);
+    throw installFailure(url, `writing or verifying the binary failed (${(e as Error).message})`);
   }
   try {
     chmodSync(target, 0o755);

@@ -1,33 +1,21 @@
 /**
- * ffmpeg/ffprobe management for the visual profile.
+ * ffmpeg/ffprobe resolution for the visual profile.
  *
- * Mirrors ytdlp.ts in shape — prefer Clipy's own copy in ~/.clipy/bin, then a
- * system install on PATH — but deliberately NOT in policy. yt-dlp publishes
- * signed single-file release assets from its own GitHub org, so downloading it
- * is unambiguous. ffmpeg has no equivalent: the project itself ships no
- * binaries, and the third-party builds ffmpeg.org points at differ wildly in
- * trustworthiness and in how scriptable their URLs are. So we only auto-install
- * where there is a canonical, stable, versionless URL (Linux static builds) and
- * otherwise print the one-line install command rather than pulling a binary
- * from a host we cannot vouch for.
+ * Mirrors ytdlp.ts in lookup order — prefer Clipy's own copy in ~/.clipy/bin,
+ * then a system install on PATH — but does NOT auto-download. yt-dlp publishes
+ * SHA2-256SUMS alongside its release binaries so downloads can be verified,
+ * whereas ffmpeg ships no official binaries and third-party static builds (such
+ * as johnvansickle.com) do not publish SHA-256 checksums or signatures for
+ * versionless URLs. So when ffmpeg/ffprobe is missing we print the platform
+ * install command instead of executing an unverified remote tarball.
  */
 
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from "node:fs";
-import { createWriteStream } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
-import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
 
 const STDERR_CAP = 16_384;
-
-/** johnvansickle.com is the static-build source ffmpeg.org lists for Linux, and
- *  its "release" URLs are versionless, so they stay valid across upgrades. */
-const LINUX_BUILDS: Record<string, string> = {
-  x64: "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz",
-  arm64: "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-arm64-static.tar.xz",
-};
 
 export type FfTool = "ffmpeg" | "ffprobe";
 
@@ -112,51 +100,9 @@ export function runFf(bin: string, args: string[], timeoutMs: number, stdoutCap 
   });
 }
 
-/** Unpacks the Linux static tarball, which nests both binaries one directory
- *  deep under a version-stamped name. */
-async function installLinux(url: string, notify: (msg: string) => void): Promise<void> {
-  notify(
-    `ffmpeg is not installed. Downloading a static build into ${clipyBinDir()} (from ${url}) — Clipy keeps its own copy and never installs system-wide.`,
-  );
-  mkdirSync(clipyBinDir(), { recursive: true });
-  const work = mkdtempSync(join(tmpdir(), "clipy-ffmpeg-"));
-  try {
-    const archive = join(work, "ffmpeg.tar.xz");
-    let res: Response;
-    try {
-      res = await fetch(url, { redirect: "follow" });
-    } catch (e) {
-      throw new Error(
-        `could not download ffmpeg from ${url}: ${(e as Error).message}. Install it with \`${installHint()}\` and re-run.`,
-      );
-    }
-    if (!res.ok || !res.body) {
-      throw new Error(
-        `could not download ffmpeg from ${url} (HTTP ${res.status}). Install it with \`${installHint()}\` and re-run.`,
-      );
-    }
-    await pipeline(Readable.fromWeb(res.body as Parameters<typeof Readable.fromWeb>[0]), createWriteStream(archive));
-
-    const untar = await runFf("tar", ["-xJf", archive, "-C", work], 180_000);
-    if (untar.code !== 0) throw new Error(`could not unpack the ffmpeg archive: ${untar.stderr.trim().slice(0, 200)}`);
-
-    const nested = readdirSync(work).find((entry) => entry.startsWith("ffmpeg-") && !entry.endsWith(".tar.xz"));
-    if (!nested) throw new Error("the ffmpeg archive did not contain the expected directory");
-
-    for (const tool of ["ffmpeg", "ffprobe"] as FfTool[]) {
-      const from = join(work, nested, tool);
-      if (!existsSync(from)) throw new Error(`the ffmpeg archive did not contain ${tool}`);
-      renameSync(from, managedPath(tool));
-      chmodSync(managedPath(tool), 0o755);
-    }
-  } finally {
-    rmSync(work, { recursive: true, force: true });
-  }
-}
-
 const cache = new Map<FfTool, string>();
 
-export async function resolveFf(tool: FfTool, notify: (msg: string) => void): Promise<string> {
+export async function resolveFf(tool: FfTool, _notify: (msg: string) => void): Promise<string> {
   const hit = cache.get(tool);
   if (hit) return hit;
 
@@ -171,14 +117,7 @@ export async function resolveFf(tool: FfTool, notify: (msg: string) => void): Pr
     return found;
   }
 
-  const linuxUrl = process.platform === "linux" ? LINUX_BUILDS[process.arch] : undefined;
-  if (!linuxUrl) throw new FfmpegMissingError(tool);
-
-  await installLinux(linuxUrl, notify);
-  if (!existsSync(managed)) throw new FfmpegMissingError(tool);
-  notify(`Installed ffmpeg and ffprobe to ${clipyBinDir()} (one-time setup).`);
-  cache.set(tool, managed);
-  return managed;
+  throw new FfmpegMissingError(tool);
 }
 
 let webpSupport: boolean | null = null;
