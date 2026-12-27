@@ -128,6 +128,24 @@ function safeEntryPath(raw: string): string {
   return path;
 }
 
+function parsePaxPath(data: Buffer): string | null {
+  let offset = 0;
+  while (offset < data.length) {
+    const space = data.indexOf(0x20, offset);
+    if (space < 0) break;
+    const lenStr = data.subarray(offset, space).toString("ascii");
+    if (!/^\d+$/.test(lenStr)) break;
+    const recLen = Number.parseInt(lenStr, 10);
+    if (!Number.isSafeInteger(recLen) || recLen <= space - offset + 1 || offset + recLen > data.length) break;
+    const rec = data.subarray(space + 1, offset + recLen).toString("utf8");
+    offset += recLen;
+    if (rec.startsWith("path=") && rec.endsWith("\n")) {
+      return rec.slice("path=".length, -1);
+    }
+  }
+  return null;
+}
+
 export function readTarGz(archive: Buffer): ArchiveEntry[] {
   const tar = gunzipSync(archive, { maxOutputLength: 512 * 1024 * 1024 });
   const entries: ArchiveEntry[] = [];
@@ -141,10 +159,11 @@ export function readTarGz(archive: Buffer): ArchiveEntry[] {
     const type = String.fromCharCode(head[156] || 48);
     const prefix = head.subarray(257, 262).toString("latin1") === "ustar" ? text(head.subarray(345, 500)) : "";
     if (!Number.isFinite(size) || size < 0 || at + 512 + size > tar.length) throw new Error("the archive is damaged");
+    if (!Number.isFinite(mode) || mode < 0) throw new Error("the archive is damaged");
     const data = tar.subarray(at + 512, at + 512 + size);
     at += 512 + Math.ceil(size / 512) * 512;
     if (type === "x") {
-      longName = /^\d+ path=(.*)$/mu.exec(data.toString("utf8"))?.[1] ?? longName;
+      longName = parsePaxPath(data) ?? longName;
       continue;
     }
     if (type === "L") {

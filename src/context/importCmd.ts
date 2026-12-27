@@ -787,6 +787,7 @@ async function apiPost(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 120_000);
   let res: Response;
+  let text: string;
   try {
     res = await fetch(`${opts.apiUrl}${path}`, {
       method: "POST",
@@ -799,6 +800,7 @@ async function apiPost(
       body: JSON.stringify(payload),
       signal: controller.signal,
     });
+    text = await res.text();
   } catch (e) {
     throw new ImportError(
       "server_unreachable",
@@ -809,7 +811,6 @@ async function apiPost(
     clearTimeout(timer);
   }
 
-  const text = await res.text();
   let body: Record<string, unknown> = {};
   try {
     body = text ? (JSON.parse(text) as Record<string, unknown>) : {};

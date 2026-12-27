@@ -7952,14 +7952,18 @@ function pickFreePort(): Promise<number> {
 async function discoverCdpWsUrl(port: number): Promise<string | null> {
   const deadline = Date.now() + 10_000;
   for (;;) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return null;
     try {
-      const res = await fetch(`http://127.0.0.1:${port}/json/version`);
+      const res = await fetch(`http://127.0.0.1:${port}/json/version`, {
+        signal: AbortSignal.timeout(Math.min(2_000, remaining)),
+      });
       if (res.ok) {
         const body = (await res.json()) as { webSocketDebuggerUrl?: string };
         if (body.webSocketDebuggerUrl) return body.webSocketDebuggerUrl;
       }
     } catch {
-      // endpoint not up yet
+      // endpoint not up yet or timed out
     }
     if (Date.now() >= deadline) return null;
     await new Promise((r) => setTimeout(r, 200));

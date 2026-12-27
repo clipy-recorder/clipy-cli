@@ -148,6 +148,7 @@ async function graphql(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), resolveTimeout(opts));
   let res: Response;
+  let parsed: unknown;
   try {
     res = await fetch(`${resolveOrigin(opts)}/graphql`, {
       method: "POST",
@@ -160,20 +161,20 @@ async function graphql(
       body: JSON.stringify({ operationName, variables: { videoId: id }, query }),
       signal: controller.signal,
     });
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      throw new LoomError("unreachable", `Loom returned HTTP ${res.status} for ${operationName}.`);
+    }
+    try {
+      parsed = await res.json();
+    } catch {
+      throw new LoomError("unreachable", `Loom returned a response for ${operationName} that was not JSON.`);
+    }
   } catch (e) {
+    if (e instanceof LoomError) throw e;
     throw new LoomError("unreachable", `could not reach Loom: ${(e as Error).message}`);
   } finally {
     clearTimeout(timer);
-  }
-
-  if (!res.ok) {
-    throw new LoomError("unreachable", `Loom returned HTTP ${res.status} for ${operationName}.`);
-  }
-  let parsed: unknown;
-  try {
-    parsed = await res.json();
-  } catch {
-    throw new LoomError("unreachable", `Loom returned a response for ${operationName} that was not JSON.`);
   }
   const data = (parsed as { data?: unknown }).data;
   return (data && typeof data === "object" ? data : {}) as Record<string, unknown>;
@@ -269,25 +270,42 @@ function assertFetchableCaptionUrl(raw: string, opts: LoomFetchOptions | undefin
 async function fetchText(url: URL, opts: LoomFetchOptions | undefined): Promise<string> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), resolveTimeout(opts));
-  let res: Response;
   try {
-    res = await fetch(url, { headers: { "User-Agent": BROWSER_UA }, signal: controller.signal });
+    const res = await fetch(url, { headers: { "User-Agent": BROWSER_UA }, signal: controller.signal });
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      throw new LoomError("unreachable", `downloading the Loom transcript returned HTTP ${res.status}.`);
+    }
+    const declared = Number(res.headers.get("content-length"));
+    if (Number.isFinite(declared) && declared > MAX_TRANSCRIPT_BYTES) {
+      await res.body?.cancel().catch(() => {});
+      throw new LoomError("unreachable", "the Loom transcript is implausibly large. Refusing to buffer it.");
+    }
+    if (!res.body) return "";
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > MAX_TRANSCRIPT_BYTES) {
+          await reader.cancel().catch(() => {});
+          throw new LoomError("unreachable", "the Loom transcript is implausibly large. Refusing to buffer it.");
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    return Buffer.concat(chunks).toString("utf8");
   } catch (e) {
+    if (e instanceof LoomError) throw e;
     throw new LoomError("unreachable", `could not download the Loom transcript: ${(e as Error).message}`);
   } finally {
     clearTimeout(timer);
   }
-  if (!res.ok) throw new LoomError("unreachable", `downloading the Loom transcript returned HTTP ${res.status}.`);
-
-  const declared = Number(res.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > MAX_TRANSCRIPT_BYTES) {
-    throw new LoomError("unreachable", "the Loom transcript is implausibly large. Refusing to buffer it.");
-  }
-  const body = await res.text();
-  if (body.length > MAX_TRANSCRIPT_BYTES) {
-    throw new LoomError("unreachable", "the Loom transcript is implausibly large. Refusing to buffer it.");
-  }
-  return body;
 }
 
 /**

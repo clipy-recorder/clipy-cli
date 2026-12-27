@@ -16,7 +16,7 @@ import { Readable } from "node:stream";
 import { MAX_ATTEMPTS, RETRY_BACKOFF_MS, classifyFailure, isRetriable, retryNotice, sleep } from "./retry.js";
 import { ImportError } from "./errors.js";
 import { pipeline } from "node:stream/promises";
-import { createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream } from "node:fs";
 
 /**
  * NIGHTLY, not stable. yt-dlp's own README calls stable "often stale and prone
@@ -155,7 +155,12 @@ async function fetchExpectedSha256(asset: string): Promise<string> {
 
 async function sha256File(path: string): Promise<string> {
   const hash = createHash("sha256");
-  hash.update(readFileSync(path));
+  await new Promise<void>((resolve, reject) => {
+    const stream = createReadStream(path);
+    stream.on("data", (chunk) => hash.update(chunk));
+    stream.on("error", reject);
+    stream.on("end", resolve);
+  });
   return hash.digest("hex");
 }
 

@@ -407,6 +407,7 @@ export async function downloadXVideo(variant: XVideoVariant, dest: string): Prom
     }
     const declared = Number(res.headers.get("content-length"));
     if (Number.isFinite(declared) && declared > MAX_X_VIDEO_BYTES) {
+      await res.body.cancel().catch(() => {});
       throw new ImportError(
         "source_unreadable",
         `the video is ${Math.round(declared / 1e6)} MB, over Clipy's ${MAX_X_VIDEO_BYTES / 1e9} GB limit for a post's video.`,

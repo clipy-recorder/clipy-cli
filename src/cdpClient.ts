@@ -56,6 +56,9 @@ interface WebSocketLike {
   close(): void;
 }
 
+/** Upper bound for one incoming WebSocket frame (CDP screenshots/snapshots stay well below this). */
+const MAX_WS_FRAME_BYTES = 64 * 1024 * 1024;
+
 /** Client side of RFC 6455: masked text frames out; text, continuation,
  *  ping and close frames in. Enough for CDP, which sends JSON text frames. */
 function openWithHttpUpgrade(
@@ -66,8 +69,6 @@ function openWithHttpUpgrade(
 ): Promise<Transport> {
   const target = new URL(url);
   return new Promise((resolve, reject) => {
-    // A stalled handshake must not keep the process alive after its timeout.
-    signal.addEventListener("abort", () => req.destroy(), { once: true });
     const req = request({
       host: target.hostname,
       port: target.port,
@@ -79,13 +80,26 @@ function openWithHttpUpgrade(
         "Sec-WebSocket-Key": randomBytes(16).toString("base64"),
       },
     });
-    req.on("error", reject);
-    req.on("response", (res) => reject(new Error(`websocket upgrade refused (${res.statusCode})`)));
+    // A stalled handshake must not keep the process alive after its timeout.
+    const onReqAbort = () => req.destroy();
+    signal.addEventListener("abort", onReqAbort, { once: true });
+    req.on("error", (err) => {
+      signal.removeEventListener("abort", onReqAbort);
+      reject(err);
+    });
+    req.on("response", (res) => {
+      signal.removeEventListener("abort", onReqAbort);
+      res.resume();
+      reject(new Error(`websocket upgrade refused (${res.statusCode})`));
+    });
     req.on("upgrade", (_res, socket: Socket, head: Buffer) => {
+      signal.removeEventListener("abort", onReqAbort);
       if (signal.aborted) {
         socket.destroy();
         return;
       }
+      const onSockAbort = () => socket.destroy();
+      signal.addEventListener("abort", onSockAbort, { once: true });
       let buffer = head.length ? Buffer.from(head) : Buffer.alloc(0);
       let fragments: Buffer[] = [];
       const writeFrame = (opcode: number, payload: Buffer) => {
@@ -121,8 +135,19 @@ function openWithHttpUpgrade(
             offset = 4;
           } else if (len === 127) {
             if (buffer.length < 10) return;
-            len = Number(buffer.readBigUInt64BE(2));
+            const bigLen = buffer.readBigUInt64BE(2);
+            if (bigLen > BigInt(MAX_WS_FRAME_BYTES)) {
+              socket.destroy();
+              onClose("websocket frame too large");
+              return;
+            }
+            len = Number(bigLen);
             offset = 10;
+          }
+          if (len > MAX_WS_FRAME_BYTES) {
+            socket.destroy();
+            onClose("websocket frame too large");
+            return;
           }
           if (buffer.length < offset + len) return;
           const payload = buffer.subarray(offset, offset + len);
@@ -144,8 +169,14 @@ function openWithHttpUpgrade(
           }
         }
       });
-      socket.on("close", () => onClose("socket closed"));
-      socket.on("error", () => onClose("socket error"));
+      socket.on("close", () => {
+        signal.removeEventListener("abort", onSockAbort);
+        onClose("socket closed");
+      });
+      socket.on("error", () => {
+        signal.removeEventListener("abort", onSockAbort);
+        onClose("socket error");
+      });
       resolve({
         send: (text) => writeFrame(0x1, Buffer.from(text, "utf8")),
         close: () => {
