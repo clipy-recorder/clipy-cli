@@ -3561,7 +3561,12 @@ async function cmdProof(ctx: Ctx, opts: ProofOpts): Promise<void> {
       }
     }
     if (opts.wait) {
-      await waitForArtifacts(ctx, uploaded.publicId);
+      const waitError = await waitForArtifactsSafely(ctx, uploaded.publicId);
+      if (waitError) {
+        process.stderr.write(
+          `${c.yellow("!")} uploaded, but waiting for processing failed (${waitError}) — check later with: clipy wait ${uploaded.publicId}\n`,
+        );
+      }
     }
 
     const source = hasPairs
@@ -4535,9 +4540,10 @@ async function cmdRecord(ctx: Ctx, opts: RecordOpts): Promise<void> {
   if (!uploaded) return; // --local printed its own result
   if (opts.wait && uploaded.publicId) {
     log(`${c.dim("waiting for transcript…")}`);
-    await waitForArtifacts(ctx, uploaded.publicId).catch(() => {
-      log(c.yellow("artifacts not ready yet — they'll finish in the background"));
-    });
+    const waitError = await waitForArtifactsSafely(ctx, uploaded.publicId);
+    if (waitError) {
+      log(c.yellow(`artifacts not ready yet (${waitError}) — they'll finish in the background`));
+    }
   }
 
   if (opts.json) {
@@ -4586,18 +4592,6 @@ async function waitForArtifactsSafely(ctx: Ctx, publicId: string): Promise<strin
       clearTimeout(timer);
     }
     if (Date.now() >= deadline) return null;
-    await new Promise((r) => setTimeout(r, 3000));
-  }
-}
-
-async function waitForArtifacts(ctx: Ctx, publicId: string): Promise<void> {
-  const pid = encodeURIComponent(publicId);
-  const deadline = Date.now() + 300_000;
-  const terminal = new Set(["ready", "failed", "none"]);
-  for (;;) {
-    const t = await apiJson(ctx, `/api/v1/recordings/${pid}/transcript`);
-    if (terminal.has(String(t.status))) return;
-    if (Date.now() >= deadline) return;
     await new Promise((r) => setTimeout(r, 3000));
   }
 }
@@ -9706,8 +9700,8 @@ function parseSeconds(v: string, flag: string): number {
 
 async function main(): Promise<void> {
   // Split on the first `--` ourselves so `session run … -- <cmd> [--child-flags]`
-  // never feeds the child's own flags to parseArgs (strict:false would otherwise
-  // fold them into `values`). Everything after `--` is the child command verbatim;
+  // never feeds the child's own flags to parseArgs (strict:true would otherwise
+  // reject them as unknown flags). Everything after `--` is the child command verbatim;
   // for every other command childArgv is simply unused.
   const rawArgv = process.argv.slice(2);
   if (rawArgv[0] === "browser") {
@@ -9722,11 +9716,12 @@ async function main(): Promise<void> {
   const childArgv = ddIndex >= 0 ? rawArgv.slice(ddIndex + 1) : [];
   const parseArgv = ddIndex >= 0 ? rawArgv.slice(0, ddIndex) : rawArgv;
 
-  const { values, positionals } = parseArgs({
-    args: parseArgv,
-    allowPositionals: true,
-    strict: false,
-    options: {
+  const parse = () =>
+    parseArgs({
+      args: parseArgv,
+      allowPositionals: true,
+      strict: true,
+      options: {
       json: { type: "boolean", default: false },
       key: { type: "string" },
       paste: { type: "boolean", default: false },
@@ -9878,6 +9873,13 @@ async function main(): Promise<void> {
       connect: { type: "string" },
     },
   });
+  let parsed: ReturnType<typeof parse>;
+  try {
+    parsed = parse();
+  } catch (e) {
+    die((e as Error).message, 2);
+  }
+  const { values, positionals } = parsed;
   const expectedResult = (values.expected as string | undefined)?.trim() || undefined;
 
   if (values.version) {
@@ -10641,7 +10643,14 @@ async function main(): Promise<void> {
           json,
         }).catch((e: Error) => die(e.message));
         if (!result) return; // only --local returns no upload, and it never reaches here
-        if (values.wait && result.publicId) await waitForArtifacts(ctx, result.publicId).catch(() => {});
+        if (values.wait && result.publicId) {
+          const waitError = await waitForArtifactsSafely(ctx, result.publicId);
+          if (waitError) {
+            process.stderr.write(
+              `${c.yellow("!")} recorded, but waiting for processing failed (${waitError}) — check later with: clipy wait ${result.publicId}\n`,
+            );
+          }
+        }
         if (json) {
           printJson({
             id: result.publicId,
@@ -10681,7 +10690,12 @@ async function main(): Promise<void> {
             json,
           });
           if (values.wait && result.publicId) {
-            await waitForArtifacts(ctx, result.publicId).catch(() => {});
+            const waitError = await waitForArtifactsSafely(ctx, result.publicId);
+            if (waitError) {
+              process.stderr.write(
+                `${c.yellow("!")} recorded, but waiting for processing failed (${waitError}) — check later with: clipy wait ${result.publicId}\n`,
+              );
+            }
           }
           if (json) {
             printJson({
