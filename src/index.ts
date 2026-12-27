@@ -46,6 +46,7 @@ import {
   isSetupTarget,
   type McpRegistration,
   CLIPY_PLUGIN_LABELS,
+  claudePluginsHere,
   installClaudePlugins,
   type PluginSetup,
   registerMcpServer,
@@ -179,6 +180,7 @@ import {
   bridgeApplicable,
   resolveFromSources,
 } from "./macBridge.js";
+import { ON_DEVICE_COMMAND, ONLINE_COMMAND, audioNote, configDir, discardUnlessKept, setKeepsOnDevice, settleLocalAudio } from "./onDevice.js";
 import {
   defaultDisplay,
   describeCaps,
@@ -1003,7 +1005,7 @@ ${c.bold("SESSION")} ${c.dim("(agent works, Clipy records — one active session
   session abort                     Discard the session — nothing is uploaded
   session status                    Show the active session's state
 
-${c.bold("LOCAL")} ${c.dim("(--local: no Clipy account, nothing uploaded)")}
+${c.bold("LOCAL")} ${c.dim("(--local: no Clipy account, no video uploaded)")}
   ${c.dim("Add --local to record, session, proof or context import and Clipy builds the")}
   ${c.dim("recording into an AREC folder on this machine instead of uploading it: video,")}
   ${c.dim("transcript, key moments with a screenshot each, and recording.arec for your AI")}
@@ -1014,8 +1016,10 @@ ${c.bold("LOCAL")} ${c.dim("(--local: no Clipy account, nothing uploaded)")}
   ${c.dim("With a model provider, the transcript text, click labels and a bounded sample")}
   ${c.dim("of pointer and key events go to it. With a transcription key, the audio goes")}
   ${c.dim("to that provider. The video and screenshots never leave this machine.")}
-  ${c.dim("A take the official Mac app makes sends Clipy the transcript, click labels and")}
-  ${c.dim("that sample, and the audio when the app is set to transcribe with Clipy.")}
+  ${c.dim("A recording the Clipy app makes (--source mac-screen) while you are signed in")}
+  ${c.dim("sends Clipy the audio, for a faster and more accurate transcript, then the text,")}
+  ${c.dim("click labels and that sample. Turn that off for one recording with --on-device, or")}
+  ${c.dim("for all of them with: clipy speech on-device (back: clipy speech online).")}
   record --local [--max <sec>] [--mic] [--virtual-display] [--display|--window <id>]
                                     Record the screen until Enter, Ctrl-C, SIGTERM or
                                     --max. With no --max and stdin not a terminal, it
@@ -1058,6 +1062,9 @@ ${c.bold("LOCAL")} ${c.dim("(--local: no Clipy account, nothing uploaded)")}
                                     needs the model or the engine
                                     asks first; --yes downloads both.
                                     CLIPY_INSTALL_SPEECH_ENGINE=1 accepts up front
+  speech on-device | speech online  Whether recordings the Clipy app makes for you
+                                    stay on this computer. Online is the default
+                                    while you are signed in to the app
   ${c.dim("Want a share link anyone can watch, with no signup to watch? clipy upload <file>.")}
 
 ${c.bold("AGENTS")}
@@ -1066,7 +1073,7 @@ ${c.bold("AGENTS")}
     clipy setup claude              connects one agent to your account; no app
     npm i -g @clipy/cli             this command only
 
-  setup [--no-app] [--yes] [--no-record] [--undo]
+  setup [--dry-run] [--no-app] [--on-device] [--yes] [--no-record] [--undo]
                                     All of Clipy in ONE command, no account needed:
                                     the Clipy app, this CLI, ffmpeg, on-device speech,
                                     and the plugins or skill of every coding agent
@@ -1075,7 +1082,13 @@ ${c.bold("AGENTS")}
                                     app out. At the end it records your
                                     first show and tell and opens your agent with it
                                     (--no-record skips that). Safe to run again.
-                                    --undo removes what it installed
+                                    --dry-run only lists what it would install.
+                                    A Clipy skill you already have is kept, and
+                                    --undo puts it back and removes the rest.
+                                    --on-device keeps your recordings on this
+                                    computer: signed in to the Clipy app, their
+                                    audio otherwise goes to Clipy for a faster,
+                                    more accurate transcript
   setup <claude|codex|cursor|windsurf|opencode> [--with-browser] [--no-plugins]
                                     Connect a coding agent to your Clipy account:
                                     sign in, install the skill, and register the MCP
@@ -5544,6 +5557,7 @@ async function cmdRecordLocalDispatch(
       display,
       notes,
       json: h.json,
+      onDevice: values["on-device"] === true,
     });
     return;
   }
@@ -6379,7 +6393,7 @@ function reportLocalBridgeResult(result: Record<string, unknown>, json: boolean,
     return;
   }
   process.stderr.write(
-    `Done in ${app} (${out.status}). Nothing was uploaded. Give your AI agent the path below.\n` +
+    `Done in ${app} (${out.status}). ${app === "Clipy" ? "The video was not uploaded" : "Nothing was uploaded"}. Give your AI agent the path below.\n` +
       `Want a share link anyone can watch, with no signup to watch? Run: clipy upload ${JSON.stringify(out.video)}\n`,
   );
   process.stdout.write(`${out.arec}\n`);
@@ -6390,7 +6404,8 @@ function reportLocalBridgeResult(result: Record<string, unknown>, json: boolean,
  * when it says so: a start that does not echo `local: true` is aborted at
  * once rather than left to upload.
  */
-async function startLocalTake(info: BridgeInfo, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+async function startLocalTake(info: BridgeInfo, args: Record<string, unknown>, audio: { onDevice: boolean }): Promise<Record<string, unknown>> {
+  if (audio.onDevice) args = { ...args, onDevice: true };
   const started = await bridgeRequest(info, "start", args).catch((e: Error) => die(e.message));
   if (started.local !== true) {
     const aborted = await bridgeRequest(info, "abort").then(
@@ -6403,7 +6418,15 @@ async function startLocalTake(info: BridgeInfo, args: Record<string, unknown>): 
         : "the Clipy app started an uploading recording instead of a local take, and it could not be stopped from here: it may still be recording and uploading. Cancel it in the Clipy app now, then update Clipy from https://clipy.online/download",
     );
   }
+  await discardUnlessKept(info, audio, started).catch((e: Error) => die(e.message));
   return started;
+}
+
+async function localAudioOrDie(info: BridgeInfo, flag: boolean) {
+  if (flag && info.edition === "local") {
+    die("--on-device is for the Clipy app. Clipy Local never sends anything to Clipy; what it uses is in its Settings, Transcription", 2);
+  }
+  return settleLocalAudio(info, flag).catch((e: Error) => die(e.message));
 }
 
 /** `clipy record --local --source mac-screen`: one take kept on this computer, through Clipy Local or the official app. */
@@ -6418,11 +6441,13 @@ async function cmdRecordMacLocal(opts: {
   window?: string;
   display?: string;
   json: boolean;
+  onDevice: boolean;
 }): Promise<void> {
   if (maxPassRef(opts.notes) > 0) {
     die('pass-scoped --note values need --viewports; a screen recording is one take, so use "12: text"', 2);
   }
   const info = readLocalBridgeOrDie();
+  const audioPlan = await localAudioOrDie(info, opts.onDevice);
   const app = localTakeAppName(info);
   const log = (m: string) => {
     if (!opts.json) process.stderr.write(`${m}\n`);
@@ -6447,7 +6472,8 @@ async function cmdRecordMacLocal(opts: {
     description: opts.description,
     notes: resolveNarrationNotes(opts.notes, [0]).map((n) => ({ startMs: n.startMs, text: n.text })),
     ...(target ? { source: target.source } : {}),
-  });
+  }, audioPlan);
+  log(c.dim(audioNote(audioPlan.audioTo)));
   const appliedAudio = reportAudio(opts.audio, echoedAudio(startResult), log, audioUncontrollable);
   const windowCapture = appliedWindowCapture(target, startResult, (m) => process.stderr.write(`${m}\n`), windowWarned);
   log(c.dim(`recording for ${opts.forSec}s (Ctrl-C stops early and keeps the take)…`));
@@ -6458,6 +6484,7 @@ async function cmdRecordMacLocal(opts: {
     captureMode: "mac-screen",
     source: captureSourceResult(target?.resolved),
     audio: appliedAudio,
+    audioTo: audioPlan.audioTo,
     ...(windowCapture ? { windowCapture } : {}),
   });
 }
@@ -6472,6 +6499,7 @@ async function cmdSessionStartMacLocal(opts: Parameters<typeof cmdSessionStart>[
   const info = readLocalBridgeOrDie();
   const app = localTakeAppName(info);
   const maxSec = Math.min(Math.max(1, opts.maxSec), SESSION_HARD_CAP_SEC);
+  const audioPlan = await localAudioOrDie(info, opts.onDevice === true);
   const target = await resolveBridgeTarget(info, opts);
   if ((opts.recordingKind || opts.expectedResult) && !opts.json) {
     process.stderr.write(`${c.yellow("note: --type and --expected are not applied to local takes")}\n`);
@@ -6484,7 +6512,7 @@ async function cmdSessionStartMacLocal(opts: Parameters<typeof cmdSessionStart>[
     title: opts.name,
     description: opts.description,
     ...(target ? { source: target.source } : {}),
-  });
+  }, audioPlan);
   writeSessionState(file, macSessionState(info, maxSec));
   const appliedAudio = reportAudio(opts.audio, echoedAudio(startResult), (m) => process.stderr.write(`${m}\n`), audioUncontrollable);
   const windowCapture = appliedWindowCapture(target, startResult, (m) => process.stderr.write(`${m}\n`), windowWarned);
@@ -6501,11 +6529,12 @@ async function cmdSessionStartMacLocal(opts: Parameters<typeof cmdSessionStart>[
       target: target?.label,
       source: captureSourceResult(target?.resolved),
       audio: appliedAudio,
+      audioTo: audioPlan.audioTo,
       ...(windowCapture ? { windowCapture } : {}),
     });
     return;
   }
-  process.stdout.write(`${c.green("✓")} ${app} is recording ${target ? target.label : "your screen"} (max ${maxSec}s); it stays on this computer, nothing is uploaded\n`);
+  process.stdout.write(`${c.green("✓")} ${app} is recording ${target ? target.label : "your screen"} (max ${maxSec}s)\n${c.dim(audioNote(audioPlan.audioTo))}\n`);
   if (target) {
     process.stdout.write(
       `${c.bold(`recording ${target.resolved.kind}:`)} "${target.resolved.title}" (id ${target.resolved.id})\n` +
@@ -6846,6 +6875,8 @@ async function cmdSessionStart(
     tabAudio?: boolean;
     /** --local: build the AREC on this machine at stop instead of uploading. */
     local?: { out?: string; force?: boolean };
+    /** --local through the Clipy app: nothing from the take is sent to Clipy. */
+    onDevice?: boolean;
   },
 ): Promise<void> {
   if (opts.local && opts.source === "chrome-extension") die(LOCAL_EXTENSION_REFUSAL, 2);
@@ -9044,7 +9075,8 @@ async function cmdSetup(
   // marketplace. Like the browser, a failure here never fails core setup.
   let plugins: PluginSetup | null = null;
   if (target === "claude" && withPlugins) {
-    plugins = await installClaudePlugins(env);
+    // The ones an organization manages are here already; a second copy helps nobody.
+    plugins = await installClaudePlugins(env, await claudePluginsHere(env, ["managed"]));
   }
 
   if (json) {
@@ -9411,7 +9443,7 @@ async function cmdAgents(
 // contract changes.
 // ---------------------------------------------------------------------------
 
-const GUIDE_SCHEMA_VERSION = 27;
+const GUIDE_SCHEMA_VERSION = 28;
 
 /** The stable machine-readable failure taxonomy carried in `--json` error
  *  envelopes. Codes are the contract; messages are not. Published through the
@@ -9589,9 +9621,9 @@ function cmdGuide(json: boolean): void {
       cmdDoc("sources", "clipy sources [--x-display :N] [--json]", "List displays + windows that --source screen can capture (the Clipy Mac app's on macOS; the X display's on Linux, where listing windows needs x11-utils) — ids feed --window/--display. --json gives each entry a `source` {kind,id,title} in the SAME shape session start/record report for the resolved capture, so a caller can compare what it picked against what the camera reports without transforming either."),
       cmdDoc(
         "setup",
-        "clipy setup [--no-app] [--yes] [--no-record] [--undo] [--json] | clipy setup <claude|codex|cursor|windsurf|opencode> [--with-browser] [--no-plugins] [--json]",
-        "Without an agent name, for a person at a terminal or with --yes: sets up all of Clipy on this computer with no account. Installs the released Clipy desktop app (macOS 13+, Windows 10+, Linux x86_64; checked against Clipy's updater signature before anything runs) and opens it, the clipy command, ffmpeg, on-device speech, and for each coding agent found here the Clipy skill (Claude Code also gets the /record, /watch and Record button plugins). It lists what it will install, with the app's version and size, and waits for Enter; --no-app leaves the desktop app out; --yes skips the question, and an agent passes it only when the user asked for this setup. Running it again changes nothing that is there. At a terminal it ends with a first recording that it hands to the agent (--no-record skips it). macOS permissions and the app's own setup window are the person's clicks: an agent relays them. --undo removes what setup installed, and nothing that was there before (asks first; --yes skips the question). --yes --json returns {ok, mode:'all', steps:[{id, name, status:'installed'|'present'|'skipped'|'failed', detail, fix?}], undo}; --undo --yes --json returns {ok, mode:'undo', removed:[{what, error?}]}. Exit 1 when a step failed. With an agent name (this never installs the app): wire Clipy into one coding agent in a single command: sign in if needed, install the bundled skill, and register the MCP server in that agent's own config (`claude`/`codex` through their own `mcp add`; `cursor`/`windsurf`/`opencode` by merging their JSON config, never replacing other servers). With neither a name nor --yes, an agent's own run is auto-detected from the environment; ambiguous or unknown exits 2 rather than guessing. Re-running is safe. Successful --json output is {ok:true, target, skill:{installed,path}, mcp:{method,path,changed,alreadyPresent}, authenticated:true, restartRequired:true}. Failures use {ok:false,code,error,remediation,partial}; partial.mcp.method 'manual' means the caller must run partial.mcp.command or paste partial.mcp.snippet before setup is complete. The MCP server is read at agent startup, so the calling session will not see the tools until it restarts. --with-browser additionally provisions Chrome for Clipy, the agent-owned automation browser (see chrome): on macOS it installs the launcher app once, then it starts the instance. Its outcome is reported under a `browser` key ({ok, chrome:{appInstalled, appPath?, running, error?}}) and a browser failure never fails core setup. For claude, setup also adds the Clipy plugin marketplace (clipy-recorder/clipy) and installs its plugins at user scope (/record: record the screen and hand the AREC to Claude; /watch: watch a video; clipy-record: a Record button above the prompt) through Claude Code's own `claude plugin` commands; --no-plugins skips this. Its outcome is reported under a `plugins` key ({ok, marketplace:{added,error?}, plugins:[{name,installed,alreadyInstalled,error?}], command?}), `command` being what to run by hand, and a plugin failure never fails core setup.",
-        ["--no-app", "--yes", "--no-record", "--undo", "--with-browser", "--no-plugins", "--json"],
+        "clipy setup [--dry-run] [--no-app] [--on-device] [--yes] [--no-record] [--undo] [--json] | clipy setup <claude|codex|cursor|windsurf|opencode> [--with-browser] [--no-plugins] [--json]",
+        "Without an agent name, for a person at a terminal or with --yes: sets up all of Clipy on this computer with no account. Installs the released Clipy desktop app (macOS 13+, Windows 10+, Linux x86_64; checked against Clipy's updater signature before anything runs) and opens it, the clipy command, ffmpeg, on-device speech, and for each coding agent found here the Clipy skill (Claude Code also gets the /record, /watch and Record button plugins). It lists what it will install, with the app's version and size, and waits for Enter; --dry-run prints that list and stops (with --json: {ok, mode:'plan', steps:[{id, name, status:'to-install'|'present'|'skipped', detail}]}), so an agent can show it to the user first; --on-device keeps later recordings on this computer (signed in to the Clipy app, their audio otherwise goes to Clipy); --no-app leaves the desktop app out; --yes skips the question, and an agent passes it only when the user asked for this setup. Running it again changes nothing that is there. At a terminal it ends with a first recording that it hands to the agent (--no-record skips it); run by an agent or with --json there is no recording, so afterwards the user types /record in Claude Code. macOS permissions and the app's own setup window are the person's clicks: an agent relays them. A skill file that was there before is kept beside the receipt, and plugins the user has already, their own or managed by their organization, are not installed again. --undo removes what setup installed, puts a kept skill file back, and leaves a file that changed since (asks first; --yes skips the question). --yes --json returns {ok, mode:'all', steps:[{id, name, status:'installed'|'present'|'skipped'|'failed', detail, fix?}], undo}; --undo --yes --json returns {ok, mode:'undo', removed:[{what, note?, error?}]}. Exit 1 when a step failed. With an agent name (this never installs the app): wire Clipy into one coding agent in a single command: sign in if needed, install the bundled skill, and register the MCP server in that agent's own config (`claude`/`codex` through their own `mcp add`; `cursor`/`windsurf`/`opencode` by merging their JSON config, never replacing other servers). With neither a name nor --yes, an agent's own run is auto-detected from the environment; ambiguous or unknown exits 2 rather than guessing. Re-running is safe. Successful --json output is {ok:true, target, skill:{installed,path}, mcp:{method,path,changed,alreadyPresent}, authenticated:true, restartRequired:true}. Failures use {ok:false,code,error,remediation,partial}; partial.mcp.method 'manual' means the caller must run partial.mcp.command or paste partial.mcp.snippet before setup is complete. The MCP server is read at agent startup, so the calling session will not see the tools until it restarts. --with-browser additionally provisions Chrome for Clipy, the agent-owned automation browser (see chrome): on macOS it installs the launcher app once, then it starts the instance. Its outcome is reported under a `browser` key ({ok, chrome:{appInstalled, appPath?, running, error?}}) and a browser failure never fails core setup. For claude, setup also adds the Clipy plugin marketplace (clipy-recorder/clipy) and installs its plugins at user scope (/record: record the screen and hand the AREC to Claude; /watch: watch a video; clipy-record: a Record button above the prompt) through Claude Code's own `claude plugin` commands; --no-plugins skips this. Its outcome is reported under a `plugins` key ({ok, marketplace:{added,error?}, plugins:[{name,installed,alreadyInstalled,error?}], command?}), `command` being what to run by hand, and a plugin failure never fails core setup.",
+        ["--dry-run", "--no-app", "--on-device", "--yes", "--no-record", "--undo", "--with-browser", "--no-plugins", "--json"],
       ),
       cmdDoc("agents", "clipy agents <status|install|uninstall> <claude|codex|cursor|windsurf|opencode>", "Skill file only — does NOT register MCP. `clipy setup` is the one-command form; install needs no account; with no key configured, a person at a terminal is then offered an optional sign-in to hosted Clipy"),
       cmdDoc(
@@ -9614,15 +9646,15 @@ function cmdGuide(json: boolean): void {
       ),
       cmdDoc(
         "record --local",
-        "clipy record --local [--max sec] [--mic] [--virtual-display] [--display <id>|--window <id>] [--url <u>] [--source screen] [--note '12: text']… [--title t] [--out dir] [--json]",
-        "Local mode: no Clipy account and nothing uploaded. The capture is the same as without --local (with --url the headless browser capture, silent; with --source screen on Linux the X11 recorder, timed by --for or --max; with --source screen or mac-screen on macOS, the Mac app records through its agent bridge for --for or --max seconds (default 15, cap 1740; Ctrl-C stops early and keeps the take): Clipy Local, the open-source local edition, when it is running, otherwise the official Clipy app when it can keep a take on this computer (bridge protocol 4; an older official app is never used, since it would upload), and a clear message when neither can; --window and --display name a window or display that app can see; --out and --force do not apply because the app keeps each take in its own folder); with no --url and no --source, or --source screen on Windows, the CLI's local screen recorder (ffmpeg) runs until Enter, Ctrl-C, SIGTERM, SIGHUP or --max (with no --max and stdin not a terminal, also until stdin closes, with a warning), with the microphone only on --mic. The config file, model provider, ffmpeg and --out are checked before recording starts; a later failure keeps the capture and prints where. Then, on this machine: transcription (the configured engine; skipped when the capture has no audio track), key moments (rules for highlights, drawings, clicks and pointer rests, plus spoken references when a model provider is configured), one frame per moment, and an AREC 1.4 folder: recording.mp4, transcript.json, moments.json, frames/, recording.arec. Notes become narration in the transcript and a key moment each. Default folder ~/clipy/recordings/<YYYY-MM-DD-HHMMSS>/ (mode 0700), or --out; an --out that holds files is refused (exit 2) unless --force, which replaces the previous take's files there. The last stdout line is the absolute recording.arec path; --json prints {ok:true, local:true, arec, dir, video, durationMs, moments, frames, planner, transcript:{engine,segments}, warnings}; a failure prints {ok:false, local:true, error, keptVideo?}. A Mac app take prints {ok, local:true, app:\"Clipy Local\" or \"Clipy\", arec, arecPath, dir, out, video, status (ready, failed, or the stage still running when the 300 s processing wait ran out, with timedOut:true), message, recordingId, sizeBytes, autoStopped, captureMode:\"mac-screen\", source, audio}; status failed exits 1 and still prints the Partial AREC path. Data boundary: with no provider (or Ollama/LM Studio) and on-device transcription, nothing leaves the machine; with a model provider, the transcript text, click labels and a bounded sample of pointer and key events go to it; with a transcription key, the audio goes to that provider. A Mac take through the official Clipy app sends the transcript text, click labels, a bounded sample of pointer and key events and the capture size to Clipy to pick the key moments (Clipy Local sends nothing). The video and screenshots never leave the machine. Share later with `clipy upload <dir>/recording.mp4` (needs an account; watching needs no signup).",
-        ["--local", "--max", "--for", "--mic", "--virtual-display", "--display", "--window", "--url", "--source", "--note", "--title", "--description", "--type", "--expected", "--width", "--height", "--out", "--force", "--json"],
+        "clipy record --local [--max sec] [--mic] [--on-device] [--virtual-display] [--display <id>|--window <id>] [--url <u>] [--source screen] [--note '12: text']… [--title t] [--out dir] [--json]",
+        "Local mode: no Clipy account and no video uploaded. A recording the Clipy app makes while the user is signed in sends the audio to Clipy for the transcript (faster and more accurate), then the text and interactions for the key moments; --on-device keeps all of it on the computer for one recording, `clipy speech on-device` for all (`clipy speech online` goes back), and the start result says audioTo:\"clipy\" or \"this-computer\". With it on, an app that cannot keep the recording refuses instead of sending. The capture is the same as without --local (with --url the headless browser capture, silent; with --source screen on Linux the X11 recorder, timed by --for or --max; with --source screen or mac-screen on macOS, the Mac app records through its agent bridge for --for or --max seconds (default 15, cap 1740; Ctrl-C stops early and keeps the take): Clipy Local, the open-source local edition, when it is running, otherwise the official Clipy app when it can keep a take on this computer (bridge protocol 4; an older official app is never used, since it would upload), and a clear message when neither can; --window and --display name a window or display that app can see; --out and --force do not apply because the app keeps each take in its own folder); with no --url and no --source, or --source screen on Windows, the CLI's local screen recorder (ffmpeg) runs until Enter, Ctrl-C, SIGTERM, SIGHUP or --max (with no --max and stdin not a terminal, also until stdin closes, with a warning), with the microphone only on --mic. The config file, model provider, ffmpeg and --out are checked before recording starts; a later failure keeps the capture and prints where. Then, on this machine: transcription (the configured engine; skipped when the capture has no audio track), key moments (rules for highlights, drawings, clicks and pointer rests, plus spoken references when a model provider is configured), one frame per moment, and an AREC 1.4 folder: recording.mp4, transcript.json, moments.json, frames/, recording.arec. Notes become narration in the transcript and a key moment each. Default folder ~/clipy/recordings/<YYYY-MM-DD-HHMMSS>/ (mode 0700), or --out; an --out that holds files is refused (exit 2) unless --force, which replaces the previous take's files there. The last stdout line is the absolute recording.arec path; --json prints {ok:true, local:true, arec, dir, video, durationMs, moments, frames, planner, transcript:{engine,segments}, warnings}; a failure prints {ok:false, local:true, error, keptVideo?}. A Mac app take prints {ok, local:true, app:\"Clipy Local\" or \"Clipy\", arec, arecPath, dir, out, video, status (ready, failed, or the stage still running when the 300 s processing wait ran out, with timedOut:true), message, recordingId, sizeBytes, autoStopped, captureMode:\"mac-screen\", source, audio}; status failed exits 1 and still prints the Partial AREC path. Data boundary: with no provider (or Ollama/LM Studio) and on-device transcription, nothing leaves the machine; with a model provider, the transcript text, click labels and a bounded sample of pointer and key events go to it; with a transcription key, the audio goes to that provider. A Mac take through the official Clipy app sends the transcript text, click labels, a bounded sample of pointer and key events and the capture size to Clipy to pick the key moments (Clipy Local sends nothing). The video and screenshots never leave the machine. Share later with `clipy upload <dir>/recording.mp4` (needs an account; watching needs no signup).",
+        ["--local", "--on-device", "--max", "--for", "--mic", "--virtual-display", "--display", "--window", "--url", "--source", "--note", "--title", "--description", "--type", "--expected", "--width", "--height", "--out", "--force", "--json"],
       ),
       cmdDoc(
         "session start --local",
-        "clipy session start [--url <u>] [--source web|screen|chrome-for-clipy] --local [--out dir] [--force] [--max sec] [--json]",
-        "Same lifecycle as session start (mark, chapter, stop, abort, run), but `session stop` builds the AREC on this machine instead of uploading; marks become narration and key moments. Works for headless web, --source screen on Linux, chrome-for-clipy, and --source screen or mac-screen on macOS, which drives the Mac app through its agent bridge (Clipy Local when it is running, with no sign-in; otherwise the official Clipy app when it can keep a take on this computer, signed in): marks and chapters become narration in its transcript and a key moment each, start --json returns {state, local:true, app:\"Clipy Local\" or \"Clipy\", recordingId, arec, out, source, audio}, and stop waits up to 300 s for the app to finish processing and prints the Mac app result described under record --local (--out and --force do not apply). Refused for chrome-extension. Otherwise start checks the config, model provider and ffmpeg, and claims the output folder, so two sessions never share one. start --json adds {local:true, out}; stop prints the same result as record --local. `session stop --local` and `session status --local` exit 2 on a session started without --local (it would upload; discard it with session abort).",
-        ["--local", "--out", "--force", "--url", "--source", "--max", "--json"],
+        "clipy session start [--url <u>] [--source web|screen|chrome-for-clipy] --local [--on-device] [--out dir] [--force] [--max sec] [--json]",
+        "Same lifecycle as session start (mark, chapter, stop, abort, run), but `session stop` builds the AREC on this machine instead of uploading; marks become narration and key moments. Works for headless web, --source screen on Linux, chrome-for-clipy, and --source screen or mac-screen on macOS, which drives the Mac app through its agent bridge (Clipy Local when it is running, with no sign-in; otherwise the official Clipy app when it can keep a take on this computer, signed in): marks and chapters become narration in its transcript and a key moment each, start --json returns {state, local:true, app:\"Clipy Local\" or \"Clipy\", recordingId, arec, out, source, audio, audioTo}, and stop waits up to 300 s for the app to finish processing and prints the Mac app result described under record --local (--out and --force do not apply). Refused for chrome-extension. Otherwise start checks the config, model provider and ffmpeg, and claims the output folder, so two sessions never share one. start --json adds {local:true, out}; stop prints the same result as record --local. `session stop --local` and `session status --local` exit 2 on a session started without --local (it would upload; discard it with session abort).",
+        ["--local", "--on-device", "--out", "--force", "--url", "--source", "--max", "--json"],
       ),
       cmdDoc(
         "proof --local",
@@ -9781,6 +9813,8 @@ async function main(): Promise<void> {
       "with-browser": { type: "boolean", default: false },
       "no-plugins": { type: "boolean", default: false },
       undo: { type: "boolean", default: false },
+      "dry-run": { type: "boolean", default: false },
+      "on-device": { type: "boolean", default: false },
       port: { type: "string" },
       foreground: { type: "boolean", default: false },
       instance: { type: "string" },
@@ -10014,6 +10048,9 @@ async function main(): Promise<void> {
   };
   // Audio applies only to real-screen capture. Headless Playwright captures are
   // SILENT, so accepting these there would imply audio we cannot record.
+  if (values["on-device"] && command !== "setup" && !(values.local && isLocalMacSource(values.source))) {
+    die("--on-device is for recordings the Clipy app keeps on this computer: --local --source mac-screen. Without --local a recording is uploaded, and the CLI's own recorder sends nothing to Clipy", 2);
+  }
   const audioFlagsPresent = Boolean(values.mic || values["no-system-audio"]);
   const audioChoice = (): AudioChoice => ({
     includeSystemAudio: !values["no-system-audio"],
@@ -10508,6 +10545,20 @@ async function main(): Promise<void> {
       return;
     }
     case "speech": {
+      const choice = rest[0];
+      if (rest.length === 1 && (choice === "on-device" || choice === "online")) {
+        const onDevice = choice === "on-device";
+        setKeepsOnDevice(configDir(), onDevice);
+        if (json) printJson({ ok: true, recordings: choice });
+        else {
+          process.stdout.write(
+            onDevice
+              ? `Recordings you or your agent start with clipy now stay on this computer: nothing is sent to Clipy. ${c.dim(`To go back: ${ONLINE_COMMAND}`)}\n${c.dim("For the ones you start in the Clipy app itself: Settings, Transcription, Keep recordings on this computer.")}\n`
+              : `Signed in to the Clipy app, the audio of your recordings goes to Clipy for a faster, more accurate transcript. ${c.dim(`To keep it all here: ${ON_DEVICE_COMMAND}`)}\n`,
+          );
+        }
+        return;
+      }
       const { mod, env } = await localMode();
       process.exitCode = await mod.cmdSpeech(rest, json, env);
       return;
@@ -10516,18 +10567,21 @@ async function main(): Promise<void> {
       await cmdPlaywrightPath(json);
       return;
     case "setup": {
-      const [yes, undo] = [values.yes === true, values.undo === true];
+      const [yes, undo, dryRun] = [values.yes === true, values.undo === true, values["dry-run"] === true];
+      if (dryRun && rest[0]) die(`--dry-run lists what the whole setup installs, so it takes no agent name: clipy setup --dry-run`, 2);
       // No agent named: a person gets the whole computer set up, and so does
       // --yes. An agent or script that says neither keeps the older form,
       // which wires the agent it runs in.
       const person = !json && process.stdout.isTTY && !isAutomatedRun(process.env) && values["with-browser"] !== true;
-      if (undo || (!rest[0] && (yes || person))) {
+      const onDevice = values["on-device"] === true;
+      if (onDevice && (rest[0] || undo)) die(`--on-device goes with the whole setup: clipy setup --on-device. On its own: ${ON_DEVICE_COMMAND}`, 2);
+      if (undo || dryRun || (!rest[0] && (yes || person))) {
         const { cmdOneSetup } = await import("./oneSetupCmd.js");
         const { env: local } = await localMode();
         const files = { receiptPath: join(dirname(configPath()), "setup.json"), skill: CLIPY_SKILL_MD };
         await cmdOneSetup(
           { apiUrl: ctx.apiUrl, version: VERSION, setup: realSetupEnv(), local, printJson, ...files },
-          { json, yes, undo, app: values["no-app"] !== true, record: values["no-record"] !== true },
+          { json, yes, undo, dryRun, onDevice, app: values["no-app"] !== true, record: values["no-record"] !== true },
         );
         return;
       }
@@ -10868,6 +10922,7 @@ async function main(): Promise<void> {
           audio: audioChoice(),
           tabAudio: Boolean(values["tab-audio"]),
           ...(values.local ? { local: { out: (values.out as string | undefined)?.trim() || undefined, force: Boolean(values.force) } } : {}),
+          onDevice: values["on-device"] === true,
         };
       };
       if (sub === "start") {

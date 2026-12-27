@@ -7,6 +7,7 @@
 
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
+import { dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type InstalledApp, openApp } from "./appInstall.js";
 import { agentOpenCommand, cmdSafe, handOffPrompt, recordFirstShow } from "./firstShow.js";
@@ -14,9 +15,11 @@ import { askEnter, askLine, isAutomatedRun, openKeyboard, saidYes } from "./host
 import { CAPTURE_OVER, type LocalEnv } from "./local/commands.js";
 import { installEnv, npmCommand, realSpeechEngine, type SpeechEngine } from "./local/speechEngine.js";
 import { readBridgeInfo } from "./macBridge.js";
+import { keepsOnDevice, setKeepsOnDevice } from "./onDevice.js";
 import {
   AGENT_NAMES,
   type OneSetupEnv,
+  type SetupPlan,
   SETUP_COMMAND,
   nextTimeNote,
   planSetup,
@@ -43,6 +46,10 @@ export interface SetupOptions {
   json: boolean;
   yes: boolean;
   undo: boolean;
+  /** Say what setup would install, and stop there. */
+  dryRun: boolean;
+  /** Keep the recordings the Clipy app makes on this computer (`onDevice.ts`). */
+  onDevice: boolean;
   /** Install the desktop app; false with --no-app. */
   app: boolean;
   /** Offer the first show and tell at the end. */
@@ -151,6 +158,10 @@ export async function cmdOneSetup(cli: SetupCli, opts: SetupOptions): Promise<vo
         return;
       }
       say(["This removes what setup installed:", ...list.map((what) => `  - ${what}`), "Your recordings, your settings and ffmpeg stay."].join("\n"));
+      if (opts.dryRun) {
+        if (opts.json) cli.printJson({ ok: true, mode: "plan", undo: list });
+        return;
+      }
       if (!opts.yes) {
         const answer = keyboard ? await askLine("Remove it? [y/N] ", keyboard.input) : "";
         if (!saidYes(answer)) {
@@ -161,19 +172,26 @@ export async function cmdOneSetup(cli: SetupCli, opts: SetupOptions): Promise<vo
       }
       const removed = await undoSetup(env);
       if (opts.json) cli.printJson({ ok: removed.every((r) => !r.error), mode: "undo", removed });
-      else for (const r of removed) say(r.error ? `  ✗ ${r.what}: ${r.error}` : `  ✓ ${r.what}`);
+      else for (const r of removed) say(r.error ? `  ✗ ${r.what}: ${r.error}` : `  ✓ ${r.what}${r.note ? `: ${r.note}` : ""}`);
       if (removed.some((r) => r.error)) process.exitCode = 1;
       return;
     }
 
     const plan = await planSetup(env, { app: opts.app });
-    say(`\n${renderPlan(plan)}\n`);
+    const settings = dirname(env.receiptPath);
+    const onDevice = opts.onDevice || keepsOnDevice(settings);
+    say(`\n${renderPlan(plan, { dryRun: opts.dryRun, onDevice })}\n`);
     const todo = plan.steps.some((s) => s.will !== null);
+    if (opts.dryRun) {
+      if (opts.json) cli.printJson({ ok: true, mode: "plan", steps: plan.steps.map(planStep), recordings: onDevice ? "on-device" : "online" });
+      return;
+    }
     if (todo && !opts.yes && !(await enter("Press Enter to start, or Ctrl-C to stop. "))) {
       say(keyboard ? "Nothing was installed." : `Nothing was installed. To go ahead, run: ${SETUP_COMMAND} --yes`);
       if (!keyboard) process.exitCode = 2;
       return;
     }
+    if (opts.onDevice) setKeepsOnDevice(settings, true);
     const steps = await runPlan(env, plan);
     const failed = steps.filter((s) => s.status === "failed");
     if (failed.length > 0) process.exitCode = 1;
@@ -195,6 +213,7 @@ export async function cmdOneSetup(cli: SetupCli, opts: SetupOptions): Promise<vo
       const taken = await recordFirstShow({
         platform: process.platform,
         newApp,
+        onDevice,
         say,
         enter,
         clipy: (args) => self(args).done,
@@ -218,6 +237,13 @@ export async function cmdOneSetup(cli: SetupCli, opts: SetupOptions): Promise<vo
   } finally {
     keyboard?.close();
   }
+}
+
+/** One line of the plan, for `--dry-run --json`. */
+function planStep(step: SetupPlan["steps"][number]): { id: string; name: string; status: "to-install" | "present" | "skipped"; detail: string } {
+  const { id, name } = step;
+  if (step.will !== null) return { id, name, status: "to-install", detail: step.will };
+  return { id, name, status: step.already === undefined ? "skipped" : "present", detail: step.already ?? step.skipped ?? "" };
 }
 
 /** On a second run the app may be installed but closed: open it, and give it a moment to answer. */

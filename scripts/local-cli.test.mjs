@@ -395,7 +395,7 @@ for (const profile of PROFILES) describe(`local runs never touch the network (${
  * response line out, every request kept. `edition` is what its discovery file
  * says; the file is written to `file`.
  */
-async function fakeBridge(file, edition, stopped = { status: "ready", message: "Ready" }, { localTakes = false, echoLocal = true } = {}) {
+async function fakeBridge(file, edition, stopped = { status: "ready", message: "Ready" }, { localTakes = false, echoLocal = true, status = {}, keeps = false } = {}) {
   const requests = [];
   let localTake = edition === "local";
   const dir = tempDir("clipy-lb-");
@@ -411,7 +411,7 @@ async function fakeBridge(file, edition, stopped = { status: "ready", message: "
       requests.push(req);
       const reply = (data) => conn.end(`${JSON.stringify({ ok: true, data })}\n`);
       if (req.token !== "tok") return conn.end(`${JSON.stringify({ ok: false, error: { code: "unauthorized", message: "bad token" } })}\n`);
-      if (req.cmd === "status") return reply({ appVersion: "0.9.0", protocolVersion: 3, edition, agentSession: { elapsedSec: 1, maxSec: 60, marks: 0 } });
+      if (req.cmd === "status") return reply({ appVersion: "0.9.0", protocolVersion: 3, edition, agentSession: { elapsedSec: 1, maxSec: 60, marks: 0 }, ...status });
       if (req.cmd === "sources") return reply({ displays: [{ id: 1, name: "Built-in", width: 1512, height: 982 }], windows: [] });
       if (req.cmd === "start") {
         localTake = edition === "local" || (localTakes && req.local === true && echoLocal);
@@ -420,6 +420,7 @@ async function fakeBridge(file, edition, stopped = { status: "ready", message: "
           maxSec: req.maxSec,
           state: "recording",
           audio: { includeSystemAudio: req.audio?.includeSystemAudio ?? true, includeMic: req.audio?.includeMic ?? false, micDeviceId: null },
+          ...(keeps ? { onDevice: req.onDevice === true } : {}),
           ...(localTake ? { local: true, arecPath: join(take, "recording.arec"), directory: take } : {}),
         });
       }
@@ -658,7 +659,7 @@ describe("the official app keeps a take on this computer (--local, bridge protoc
       const r = await runCli(["session", "start", "--local", "--source", "mac-screen", "--json"], { cwd });
       assert.equal(r.code, 1, r.stdout + r.stderr);
       assert.match(r.stderr, /discarded/);
-      assert.deepEqual(app.requests.map((q) => q.cmd).filter((c) => c !== "sources"), ["start", "abort"]);
+      assert.deepEqual(app.requests.map((q) => q.cmd).filter((c) => c !== "sources" && c !== "status"), ["start", "abort"]);
       const stop = await runCli(["session", "stop", "--json"], { cwd });
       assert.notEqual(stop.code, 0, "no session is left to stop and upload");
       assert.ok(!app.requests.some((q) => q.cmd === "stop"));
@@ -674,6 +675,92 @@ describe("the official app keeps a take on this computer (--local, bridge protoc
     const r = await runCli(["session", "start", "--local", "--source", "mac-screen"]);
     assert.equal(r.code, 1, r.stdout + r.stderr);
     assert.match(r.stderr, /Neither the Clipy app nor Clipy Local is running/);
+  });
+});
+
+describe("keeping a recording on this computer (--on-device, clipy speech on-device)", () => {
+  // Named by its file, so the official app's side runs on Linux too.
+  const file = join(work, "on-device", "agent-bridge.json");
+  const bridgeEnv = { CLIPY_BRIDGE_FILE: file, CLIPY_LOCAL_BRIDGE_FILE: join(work, "on-device", "none.json") };
+  const start = ["session", "start", "--local", "--source", "mac-screen", "--mic", "--json"];
+  const NEW = { status: { signedIn: true, onDevice: true }, keeps: true, localTakes: true };
+  const withApp = async (options, run) => {
+    const app = await fakeBridge(file, "cloud", undefined, options);
+    try {
+      await run(app, tempDir("clipy-on-device-"));
+      assertNoNetwork();
+    } finally {
+      await app.close();
+    }
+  };
+  const sent = (app) => app.requests.find((r) => r.cmd === "start");
+  after(() => rmSync(join(home, ".config", "clipy", "recordings.json"), { force: true }));
+
+  it("by default the audio goes to Clipy, and the result says so", async () => {
+    await withApp(NEW, async (app, cwd) => {
+      const r = await runCli(start, { cwd, env: bridgeEnv });
+      assert.equal(r.code, 0, r.stderr);
+      assert.equal(JSON.parse(r.stdout).audioTo, "clipy");
+      assert.equal(sent(app).onDevice, undefined);
+    });
+    await withApp(NEW, async (_app, cwd) => {
+      const r = await runCli(start.slice(0, -1), { cwd, env: bridgeEnv });
+      assert.match(r.stdout, /audio goes to Clipy for the transcript[^]*--on-device/);
+      assert.doesNotMatch(r.stdout, /nothing is uploaded/);
+    });
+  });
+
+  it("--on-device asks the app to keep one recording here", async () => {
+    await withApp(NEW, async (app, cwd) => {
+      const r = await runCli([...start, "--on-device"], { cwd, env: bridgeEnv });
+      assert.equal(r.code, 0, r.stderr);
+      assert.equal(JSON.parse(r.stdout).audioTo, "this-computer");
+      assert.equal(sent(app).onDevice, true);
+    });
+  });
+
+  it("an app that would send it anyway records nothing", async () => {
+    await withApp({ status: { signedIn: true }, localTakes: true }, async (app, cwd) => {
+      const r = await runCli([...start, "--on-device"], { cwd, env: bridgeEnv });
+      assert.equal(r.code, 1, r.stdout);
+      assert.match(r.stdout + r.stderr, /nothing was recorded[^]*would send the audio to Clipy/);
+      assert.equal(sent(app), undefined);
+    });
+    // Signed out, that app has nobody to send it as.
+    await withApp({ status: { signedIn: false }, localTakes: true }, async (_app, cwd) => {
+      const r = await runCli([...start, "--on-device"], { cwd, env: bridgeEnv });
+      assert.equal(r.code, 0, r.stderr);
+      assert.equal(JSON.parse(r.stdout).audioTo, "this-computer");
+    });
+  });
+
+  it("a start that does not say it stays is discarded", async () => {
+    await withApp({ ...NEW, keeps: false }, async (app, cwd) => {
+      const r = await runCli([...start, "--on-device"], { cwd, env: bridgeEnv });
+      assert.equal(r.code, 1, r.stdout);
+      assert.ok(app.requests.some((q) => q.cmd === "abort"));
+    });
+  });
+
+  it("clipy speech on-device keeps every recording here until clipy speech online", async () => {
+    assert.equal((await runCli(["speech", "on-device"])).code, 0);
+    await withApp(NEW, async (app, cwd) => {
+      assert.equal((await runCli(start, { cwd, env: bridgeEnv })).code, 0);
+      assert.equal(sent(app).onDevice, true);
+    });
+    assert.equal((await runCli(["speech", "online", "--json"])).code, 0);
+    await withApp(NEW, async (app, cwd) => {
+      assert.equal((await runCli(start, { cwd, env: bridgeEnv })).code, 0);
+      assert.equal(sent(app).onDevice, undefined);
+    });
+  });
+
+  it("--on-device is refused where it means nothing", async () => {
+    for (const args of [["record", "--local", "--max", "1"], ["session", "start", "--source", "mac-screen"]]) {
+      const r = await runCli([...args, "--on-device"], { env: bridgeEnv });
+      assert.equal(r.code, 2, r.stdout + r.stderr);
+      assert.match(r.stdout + r.stderr, /--on-device is for recordings the Clipy app keeps/);
+    }
   });
 });
 

@@ -65,6 +65,8 @@ export interface ShowIo {
   platform: NodeJS.Platform;
   /** Setup has just installed the app, so its own setup window is still open. */
   newApp: boolean;
+  /** The person keeps recordings on this computer (`onDevice.ts`). */
+  onDevice: boolean;
   say: (text: string) => void;
   /** Resolves true on Enter, false on Ctrl-C, Ctrl-D or no keyboard. */
   enter: (prompt: string, signal?: AbortSignal) => Promise<boolean>;
@@ -114,6 +116,11 @@ export async function recordFirstShow(io: ShowIo): Promise<ShowResult | null> {
   // The app may still be waiting for a permission or a sign-in, which only the
   // person can give, so a start that is refused says why and can be tried again.
   io.say("The first time, Clipy asks whether AI agents may start recordings. Allow it: your agent will use it later too.");
+  io.say(
+    io.onDevice
+      ? "Nothing from it is sent to Clipy."
+      : "Signed in to Clipy? Then the audio goes to Clipy for the transcript, while the video stays on this computer. To keep it all here, press Ctrl-C and run clipy speech on-device first.",
+  );
   let prompt = `${io.newApp ? "Once Clipy's own setup window is done, press" : "Press"} Enter to start recording (Ctrl-C to skip). `;
   for (;;) {
     if (!(await io.enter(prompt))) return null;

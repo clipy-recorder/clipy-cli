@@ -25,7 +25,7 @@ const SKILL = "# the skill\n";
 const good = { code: 0, stdout: "", stderr: "" };
 
 /** A computer with these programs on its PATH and these folders in its home. */
-function computer({ programs = ["claude", "ffmpeg"], clipy = "9.9.9", folders = [], speech = {}, npm, platform = "freebsd", attended = null } = {}) {
+function computer({ programs = ["claude", "ffmpeg"], clipy = "9.9.9", folders = [], speech = {}, npm, platform = "freebsd", attended = null, elsewhere = [] } = {}) {
   const home = mkdtempSync(join(tmpdir(), "clipy-one-"));
   const bin = join(home, "bin");
   mkdirSync(bin);
@@ -43,7 +43,7 @@ function computer({ programs = ["claude", "ffmpeg"], clipy = "9.9.9", folders = 
     if (command === "clipy") return { ...good, stdout: "1.0.0\n" };
     if (command === join(bin, "clipy") || command === `"${join(bin, "clipy")}"`) return { ...good, stdout: `${state.clipy}\n` };
     if (command !== "claude") return { ...good, code: -1, spawnError: "ENOENT" };
-    if (args[1] === "list") return { ...good, stdout: JSON.stringify([...plugins].map((id) => ({ id, scope: "user" }))) };
+    if (args[1] === "list") return { ...good, stdout: JSON.stringify([...[...plugins].map((id) => ({ id, scope: "user" })), ...elsewhere]) };
     if (args[1] === "install") {
       const message = plugins.has(args[2]) ? "already installed" : "installed";
       plugins.add(args[2]);
@@ -144,7 +144,7 @@ test("the plan names the app's version and size, and how to leave it out", async
 test("an older clipy already installed is updated, though npx's own copy is new", async () => {
   const env = computer({ programs: ["claude", "ffmpeg", "clipy"], clipy: "0.9.0" });
   const plan = await one.planSetup(env);
-  assert.match(one.renderPlan(plan), /\+ Clipy CLI .*version 1\.0\.0/);
+  assert.match(one.renderPlan(plan), /\+ Clipy CLI .*from version 0\.9\.0 to 1\.0\.0/);
   await one.runPlan(env, plan);
   assert.ok(env.calls.some((c) => c.startsWith("npm install --global @clipy/cli@1.0.0")), env.calls.join("\n"));
   assert.ok(!JSON.parse(readFileSync(env.receiptPath, "utf8")).cli, "undo leaves a clipy that was there before");
@@ -175,7 +175,7 @@ test("undo removes what setup added and keeps what was there", async () => {
   const removed = await one.undoSetup(env);
   assert.ok(removed.every((r) => !r.error), JSON.stringify(removed));
   assert.deepEqual([...env.plugins], ["watch@clipy"]);
-  assert.equal(existsSync(mine), true);
+  assert.equal(readFileSync(mine, "utf8"), "older skill");
   assert.equal(existsSync(join(env.home, ".codex/skills/clipy/SKILL.md")), false);
   assert.equal(existsSync(receipt.model), false);
   assert.ok(env.calls.some((c) => c.startsWith("npm uninstall --global @clipy/cli")));
@@ -232,6 +232,77 @@ test("no agent on the computer is said plainly", async () => {
   assert.match(text, /No coding agent found/);
 });
 
+test("a skill that was there is kept, named in the plan, and back after undo, however often setup runs", async () => {
+  const env = computer({ programs: ["ffmpeg"], folders: [".codex/skills/clipy"] });
+  const path = join(env.home, ".codex/skills/clipy/SKILL.md");
+  writeFileSync(path, "my own notes");
+  const plan = await one.planSetup(env);
+  assert.match(one.renderPlan(plan), /\+ Codex .*yours is kept/);
+  await one.runPlan(env, plan);
+  assert.equal(readFileSync(path, "utf8"), SKILL);
+  // The next release brings a new skill: that replaces setup's own file, not the person's copy.
+  env.skill = "# the next skill\n";
+  await one.runPlan(env, await one.planSetup(env));
+  assert.equal(readFileSync(path, "utf8"), env.skill);
+  assert.match(one.undoList(one.readReceipt(env.receiptPath)).join("\n"), /the one you had comes back/);
+  const undone = await one.undoSetup(env);
+  assert.ok(undone.every((r) => !r.error), JSON.stringify(undone));
+  assert.equal(readFileSync(path, "utf8"), "my own notes");
+  assert.deepEqual(one.undoList(one.readReceipt(env.receiptPath)), []);
+});
+
+test("a skill edited after setup is the person's: updating keeps it, undo leaves it", async () => {
+  const env = computer({ programs: ["ffmpeg"], folders: [".codex"] });
+  const path = join(env.home, ".codex/skills/clipy/SKILL.md");
+  await one.runPlan(env, await one.planSetup(env));
+  writeFileSync(path, "edited");
+  const undone = await one.undoSetup(env);
+  assert.match(undone.find((r) => r.what.includes(path)).note, /changed since setup/);
+  assert.equal(readFileSync(path, "utf8"), "edited");
+
+  const again = computer({ programs: ["ffmpeg"], folders: [".codex"] });
+  const other = join(again.home, ".codex/skills/clipy/SKILL.md");
+  await one.runPlan(again, await one.planSetup(again));
+  writeFileSync(other, "edited");
+  await one.runPlan(again, await one.planSetup(again));
+  assert.equal(readFileSync(other, "utf8"), SKILL);
+  await one.undoSetup(again);
+  assert.equal(readFileSync(other, "utf8"), "edited");
+});
+
+test("a receipt from 0.28.0 still removes the skill files it created", async () => {
+  const env = computer({ programs: ["ffmpeg"], folders: [".codex/skills/clipy"] });
+  const path = join(env.home, ".codex/skills/clipy/SKILL.md");
+  writeFileSync(path, "the 0.28.0 skill");
+  mkdirSync(join(env.home, ".config/clipy"), { recursive: true });
+  writeFileSync(env.receiptPath, JSON.stringify({ version: 1, skills: [path] }));
+  await one.undoSetup(env);
+  assert.equal(existsSync(path), false);
+});
+
+test("plugins an organization manages are not installed again; a project's own do not count", async () => {
+  const at = (scope, names) => names.map((name) => ({ id: `${name}@clipy`, scope }));
+  const managed = computer({ elsewhere: at("managed", ["record", "watch", "clipy-record"]) });
+  const plan = await one.planSetup(managed);
+  assert.match(one.renderPlan(plan), /\+ Claude Code +the Clipy skill\n/);
+  await one.runPlan(managed, plan);
+  assert.ok(!managed.calls.some((c) => /plugin (install|marketplace)/.test(c)), managed.calls.join("\n"));
+  assert.equal(one.readReceipt(managed.receiptPath).plugins, undefined);
+
+  const some = computer({ elsewhere: [...at("managed", ["watch"]), ...at("project", ["record"])] });
+  await one.runPlan(some, await one.planSetup(some));
+  assert.deepEqual([...some.plugins].sort(), ["clipy-record@clipy", "record@clipy"]);
+});
+
+test("the plan says the audio goes to Clipy, or that nothing does", async () => {
+  const plan = await one.planSetup(computer());
+  plan.steps = [{ id: "app", name: "Clipy app", will: null, already: "version 1.2.0" }, ...plan.steps.slice(1)];
+  assert.match(one.renderPlan(plan), /If you sign in to the Clipy app, the audio of your recordings goes to Clipy[^]*setup --on-device/);
+  assert.match(one.renderPlan(plan, { onDevice: true }), /Your recordings stay on this computer: nothing is sent to Clipy/);
+  const cliOnly = await one.planSetup(computer({ platform: "darwin" }), { app: false });
+  assert.doesNotMatch(one.renderPlan(cliOnly), /sign in to the Clipy app/, "the CLI's own recorder sends nothing to Clipy");
+});
+
 // --- the first show and tell --------------------------------------------------
 
 function showIo({ enters = [true, true], replies }) {
@@ -242,6 +313,7 @@ function showIo({ enters = [true, true], replies }) {
     ran,
     platform: "darwin",
     newApp: true,
+    onDevice: false,
     say: (t) => said.push(t),
     enter: async (prompt) => (said.push(prompt), enters.shift() ?? false),
     clipy: async (args) => {
@@ -260,6 +332,15 @@ test("first show: a start Clipy refuses says why, then can be tried again", asyn
   assert.deepEqual(await show.recordFirstShow(io), { arec: "/r/recording.arec", partial: false });
   assert.deepEqual(io.ran, ["session start", "session start", "session stop"]);
   assert.match(io.said.join("\n"), /Not recording yet: Sign in to Clipy/);
+});
+
+test("first show says where the audio goes before it records", async () => {
+  const online = showIo({ enters: [false], replies: [] });
+  await show.recordFirstShow(online);
+  assert.match(online.said.join("\n"), /audio goes to Clipy.*clipy speech on-device/);
+  const here = { ...showIo({ enters: [false], replies: [] }), onDevice: true };
+  await show.recordFirstShow(here);
+  assert.match(here.said.join("\n"), /Nothing from it is sent to Clipy/);
 });
 
 test("first show: Ctrl-C before it starts records nothing, and during it throws the take away", async () => {
@@ -350,4 +431,26 @@ test("undo with nothing on the receipt is a quiet success", { skip: process.plat
   const { code, out } = await runCli(["--undo", "--yes", "--json"]);
   assert.equal(code, 0, out);
   assert.deepEqual(JSON.parse(out), { ok: true, mode: "undo", removed: [] });
+});
+
+test("--dry-run lists the plan for a person or an agent, and installs nothing", { skip: process.platform === "win32" }, async () => {
+  const text = await runCli(["--dry-run", "--no-app"]);
+  assert.equal(text.code, 0, text.out);
+  assert.match(text.out, /This installs:/);
+  assert.match(text.out, /Nothing is installed yet/);
+  assert.equal(existsSync(join(text.home, ".config", "clipy", "setup.json")), false);
+  const json = await runCli(["--dry-run", "--json", "--yes"]);
+  assert.equal(json.code, 0, json.out);
+  const plan = JSON.parse(json.out.slice(json.out.search(/^\{$/m)));
+  assert.equal(plan.mode, "plan");
+  assert.ok(plan.steps.some((s) => s.id === "cli"), json.out);
+  assert.equal(existsSync(join(json.home, ".config", "clipy", "setup.json")), false);
+});
+
+test("--on-device is remembered, and clipy speech online turns it off", { skip: process.platform === "win32" }, async () => {
+  const plan = await runCli(["--dry-run", "--on-device", "--json"]);
+  assert.equal(plan.code, 0, plan.out);
+  assert.match(plan.out, /"recordings": "on-device"/);
+  assert.equal(existsSync(join(plan.home, ".config", "clipy", "recordings.json")), false, "a dry run changes nothing");
+  assert.equal((await runCli(["claude", "--on-device"])).code, 2);
 });

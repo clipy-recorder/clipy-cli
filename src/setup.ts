@@ -255,25 +255,48 @@ export function manualPluginCommand(): string {
 }
 
 /**
+ * The Clipy plugins this person already has everywhere, by name. `user` is their
+ * own install, `managed` their organization's. A project's own plugins do not
+ * count: they work in that project only.
+ */
+export async function claudePluginsHere(env: SetupEnv, scopes: readonly string[] = ["user", "managed"]): Promise<Set<string>> {
+  const result = await env.run("claude", ["plugin", "list", "--json"]);
+  try {
+    const list = JSON.parse(result.stdout) as Array<{ id?: string; scope?: string }>;
+    return new Set(CLIPY_PLUGINS.filter((name) => list.some((p) => p.id === `${name}@${CLIPY_MARKETPLACE_NAME}` && scopes.includes(p.scope ?? ""))));
+  } catch {
+    return new Set();
+  }
+}
+
+/**
  * Adds the Clipy marketplace to Claude Code and installs its plugins (/record,
  * /watch) at user scope, through Claude Code's own `plugin` commands. Both are
  * idempotent there, so re-running setup is safe. Never throws: the outcome is
- * reported, and a failure here never fails the rest of setup.
+ * reported, and a failure here never fails the rest of setup. Plugins in `have` are
+ * left as they are.
  */
-export async function installClaudePlugins(env: SetupEnv): Promise<PluginSetup> {
+export async function installClaudePlugins(env: SetupEnv, have: ReadonlySet<string> = new Set()): Promise<PluginSetup> {
+  if (CLIPY_PLUGINS.every((name) => have.has(name))) {
+    return { ok: true, marketplace: { added: true }, plugins: CLIPY_PLUGINS.map((name) => ({ name, installed: true, alreadyInstalled: true })) };
+  }
   const added = await env.run("claude", ["plugin", "marketplace", "add", CLIPY_MARKETPLACE_SOURCE, "--json"]);
   const addedJson = lastJsonLine(added.stdout);
   if (added.code !== 0 || (addedJson && addedJson.outcome !== "ok")) {
     return {
       ok: false,
       marketplace: { added: false, error: failureLine(added, addedJson, "could not add the Clipy marketplace") },
-      plugins: CLIPY_PLUGINS.map((name) => ({ name, installed: false, alreadyInstalled: false })),
+      plugins: CLIPY_PLUGINS.map((name) => ({ name, installed: have.has(name), alreadyInstalled: have.has(name) })),
       command: manualPluginCommand(),
     };
   }
 
   const plugins: PluginInstall[] = [];
   for (const name of CLIPY_PLUGINS) {
+    if (have.has(name)) {
+      plugins.push({ name, installed: true, alreadyInstalled: true });
+      continue;
+    }
     const result = await env.run("claude", ["plugin", "install", `${name}@${CLIPY_MARKETPLACE_NAME}`, "--scope", "user", "--json"]);
     const parsed = lastJsonLine(result.stdout);
     const ok = result.code === 0 && (!parsed || parsed.outcome === "ok");

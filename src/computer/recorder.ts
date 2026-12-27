@@ -30,6 +30,7 @@ import {
   type ScreenRecorder,
 } from "../linuxScreen.js";
 import { bridgeRequest, readBridgeInfo, type BridgeInfo } from "../macBridge.js";
+import { discardUnlessKept, settleLocalAudio } from "../onDevice.js";
 import type { Driver } from "./driverClient.js";
 import type { WindowInfo } from "./session.js";
 
@@ -222,12 +223,14 @@ export class AppRecorder implements Recorder {
       if (!windows.some((w) => w.id === window.id)) throw new Error("the Clipy app cannot see this window");
       source = { type: "window", id: window.id };
     }
+    const audio = this.local ? await settleLocalAudio(info) : { onDevice: false };
     const started = await bridgeRequest(info, "start", {
       audio: { includeSystemAudio: false, includeMic: false },
       maxSec: 1800,
       title: this.title,
       notes: [],
       ...(source ? { source } : {}),
+      ...(audio.onDevice ? { onDevice: true } : {}),
     });
     if (this.local && started.local !== true) {
       await bridgeRequest(info, "abort").catch(() => {
@@ -235,6 +238,7 @@ export class AppRecorder implements Recorder {
       });
       throw new Error("the Clipy app cannot keep this recording on the computer, so it was thrown away. Update Clipy from https://clipy.online/download");
     }
+    await discardUnlessKept(info, audio, started);
     this.info = info;
     this.windows.add(window.id);
     return { startedAt: Date.now(), what: this.scope === "screen" ? "the whole screen" : `the ${window.app || "app"} window` };

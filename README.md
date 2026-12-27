@@ -23,7 +23,9 @@ flow, [`meet join`](#meetings-send-a-bot-to-record-a-call-linux) and
 `transcript --replace`) create recordings or replace a transcript,
 and work only with an `ingest`-scoped key. With [`--local`](#local-mode-no-account-nothing-uploaded---local),
 `record`, `session`, `proof` and `context import` need no account at all: they
-build the recording on your machine and upload nothing.
+build the recording on your machine and upload no video. Signed in to the Clipy app,
+the recordings it makes still send their audio to Clipy for the transcript, unless you
+add [`--on-device`](#recordings-the-clipy-app-makes-audio-and---on-device).
 
 ```bash
 npx -y @clipy/cli@latest setup          # everything: the Clipy app, on-device speech and your coding agents, no account needed
@@ -111,11 +113,13 @@ with the recording. The app is checked against Clipy's updater signature before 
 
 | Flag | What it does |
 | --- | --- |
+| `--dry-run` | Lists what it would install, and stops there |
+| `--on-device` | Keeps your recordings on this computer: signed in to the Clipy app, their audio otherwise goes to Clipy |
 | `--no-app` | Leaves out the Clipy desktop app |
 | `--yes` | Skips the question, for scripts and for an agent you asked to run it |
 | `--no-record` | Leaves out the first show and tell |
-| `--undo` | Removes what setup installed, and nothing that was there before |
-| `--json` | With `--yes`: one JSON object with the outcome of each step |
+| `--undo` | Removes what setup installed, and nothing that was there before. A Clipy skill you already had comes back |
+| `--json` | With `--yes` or `--dry-run`: one JSON object with each step |
 
 **One agent, with your Clipy account.** Wiring up a coding agent? One command signs you in, installs the Clipy skill, and
 registers the MCP server in that agent's own config:
@@ -404,7 +408,7 @@ What the agent sees in the windows it uses goes to the model it runs on, as with
 whole task that is the model that does it, and your agent gets its report.
 With `--local`, a take made by the hosted Clipy app still sends Clipy the narration text, click
 labels and a sample of pointer and key events to pick the key moments and name the recording,
-and its soundtrack, which is silent here, when the app is set to transcribe with Clipy. Clipy Local sends nothing.
+and its soundtrack, which is silent here, when the app is set to transcribe with Clipy. `clipy speech on-device` keeps it all here. Clipy Local sends nothing.
 On Linux, recording needs an X11 session and Esc twice needs `xinput`. On a Mac and on Windows
 the Clipy app makes the recording. `clipy computer status` says what is ready, and
 `clipy computer uninstall` removes the driver.
@@ -1289,8 +1293,27 @@ Both run with [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0).
 | On-device transcription | Nothing: the audio stays on your machine. |
 | A transcription key | The audio goes to that provider. |
 
-The video and screenshots never leave your machine, and nothing is ever sent to
-Clipy. Each `recording.arec` states what was sent where.
+The video and screenshots never leave your machine, and the CLI's own recorder never
+sends anything to Clipy. Each `recording.arec` states what was sent where.
+
+### Recordings the Clipy app makes: audio and `--on-device`
+
+With `--source mac-screen`, the Clipy app records. Signed in to it, the audio goes to
+Clipy by default, for a faster and more accurate transcript, and then the text, click
+labels and a sample of pointer and key events, to pick the key moments. The video and
+screenshots stay on your computer. To keep everything there:
+
+```bash
+clipy session start --local --source mac-screen --mic --on-device   # this recording
+clipy speech on-device                                              # all of them
+clipy speech online                                                 # back to the default
+```
+
+A speech model on your computer then writes the transcript. Nothing falls back to
+sending: when the app cannot keep the recording here, or a PC has no speech model yet,
+the command says so before anything is recorded. `--json` says where the audio goes
+(`audioTo`: `clipy` or `this-computer`). For recordings you start in the app itself, use
+**Settings**, **Transcription**, **Keep recordings on this Mac** (or PC).
 
 Want a share link anyone can watch, with no signup to watch? Run
 `clipy upload <dir>/recording.mp4` (that one needs a Clipy account).
