@@ -129,6 +129,11 @@ for (const stderr of [
 
 // --- the loop itself, against a stub yt-dlp -------------------------------
 
+if (process.platform === "win32") {
+  process.stdout.write("✓ retry classification passed (stub yt-dlp loop SKIPPED on Windows: #! script)\n");
+  process.exit(0);
+}
+
 const { borrowYoutubeVideo } = await import(
   pathToFileURL(join(here, "..", "dist", "context", "videoFetch.js"))
 );

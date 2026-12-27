@@ -40,6 +40,10 @@ const FETCH_TIMEOUT_MS = 30_000;
  * {ok:false, code, error, remediation, partial:null}. Codes are the stable
  * ones `clipy guide --json` lists; agents branch on them, never on the text.
  */
+export class CliExit {
+  constructor(readonly code: number) {}
+}
+
 export function failure(
   deps: Pick<LibraryDeps, "json" | "die">,
   code: string,
@@ -52,9 +56,11 @@ export function failure(
     process.stdout.write(
       `${JSON.stringify({ ok: false, code, error: message, remediation, partial }, null, 2)}\n`,
     );
-    process.exit(exitCode);
+    throw new CliExit(exitCode);
   }
-  deps.die(remediation ? `${message}\n${remediation}` : message, exitCode);
+  const text = remediation ? `${message}\n${remediation}` : message;
+  process.stderr.write(`error: ${text}\n`);
+  throw new CliExit(exitCode);
 }
 
 const USAGE_REMEDY = "Fix the arguments; `clipy guide --json` lists every command's flags.";

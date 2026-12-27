@@ -64,8 +64,15 @@ export function mcpSnippetFor(target: SetupTarget, env: SetupEnv, server: McpSer
 }
 
 function readJsonConfig(path: string): JsonConfig {
-  if (!existsSync(path)) return { parsed: null, raw: null, unparseable: false };
-  const file = lstatSync(path);
+  let file: ReturnType<typeof lstatSync>;
+  try {
+    file = lstatSync(path);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") {
+      return { parsed: null, raw: null, unparseable: false };
+    }
+    return { parsed: null, raw: null, unparseable: true };
+  }
   if (!file.isFile() || file.isSymbolicLink()) return { parsed: null, raw: null, unparseable: true };
   try {
     const raw = readFileSync(path, "utf8");

@@ -133,6 +133,7 @@ import {
   type ProofVerdict,
 } from "./proofEvidence.js";
 import {
+  CliExit,
   cmdAnalytics,
   cmdComment,
   cmdComments,
@@ -170,9 +171,7 @@ import {
   describeWindow,
   describeDisplay,
   type BridgeInfo,
-  type BridgeDiagnostics,
   type BridgeEdition,
-  bridgeAppName,
   isLocalTake,
   localTakeAppName,
   bridgeApplicable,
@@ -1468,12 +1467,13 @@ async function cmdTranscript(
   const status = String(body.status ?? "unknown");
   if (fmt === "json") {
     printJson(body);
-    if (status !== "ready") process.exit(3);
+    if (status !== "ready") process.exitCode = 3;
     return;
   }
   if (status !== "ready") {
     process.stderr.write(`transcript not ready (status: ${status}). Try ${c.bold(`clipy wait ${normalizeId(id, ctx)}`)}\n`);
-    process.exit(3);
+    process.exitCode = 3;
+    return;
   }
   // The ready payload nests under `transcript`; accept top-level too.
   const t = (body.transcript ?? body) as { plaintext?: string; segments?: Segment[] };
@@ -1514,12 +1514,13 @@ async function cmdSummary(ctx: Ctx, id: string, json: boolean): Promise<void> {
   const status = String(body.status ?? "unknown");
   if (json) {
     printJson(body);
-    if (status !== "ready") process.exit(3);
+    if (status !== "ready") process.exitCode = 3;
     return;
   }
   if (status !== "ready") {
     process.stderr.write(`summary not ready (status: ${status}). Try ${c.bold(`clipy wait ${normalizeId(id, ctx)} --for summary`)}\n`);
-    process.exit(3);
+    process.exitCode = 3;
+    return;
   }
   const s = body.summary as { tldr?: string; keyPoints?: string[]; actionItems?: string[] } | null;
   if (!s) die("summary missing from response");
@@ -1552,7 +1553,8 @@ async function cmdMoments(ctx: Ctx, id: string, json: boolean): Promise<void> {
   }>;
   if (!moments.length) {
     process.stderr.write(`no key moments (status: ${status})\n`);
-    process.exit(status === "ready" ? 0 : 3);
+    process.exitCode = status === "ready" ? 0 : 3;
+    return;
   }
   for (const m of moments) {
     const coord = m.x != null && m.y != null ? c.dim(` (click ${(m.x * 100).toFixed(0)}%,${(m.y * 100).toFixed(0)}%)`) : "";
@@ -1696,12 +1698,14 @@ async function cmdWait(
         );
       }
       const failed = tStatus === "failed" || (need !== "transcript" && sStatus === "failed");
-      process.exit(failed ? 1 : 0);
+      process.exitCode = failed ? 1 : 0;
+      return;
     }
     if (Date.now() >= deadline) {
       if (process.stderr.isTTY) process.stderr.write("\r\x1b[2K");
       process.stderr.write(`timed out after ${timeoutSec}s (transcript: ${tStatus}${need !== "transcript" ? `, summary: ${sStatus}` : ""})\n`);
-      process.exit(3);
+      process.exitCode = 3;
+      return;
     }
     if (process.stderr.isTTY) {
       process.stderr.write(`\r${c.yellow(spin[tick++ % spin.length])} waiting… transcript: ${tStatus}${need !== "transcript" ? `, summary: ${sStatus}` : ""} `);
@@ -10277,12 +10281,14 @@ async function main(): Promise<void> {
           const envelope = errorEnvelope(e);
           if (json) {
             process.stdout.write(`${JSON.stringify(envelope, null, 2)}\n`);
-            process.exit(1);
+            process.exitCode = 1;
+            return;
           }
           process.stderr.write(
             `${c.red("error:")} ${envelope.error as string}\n  to fix: ${envelope.remediation as string}\n`,
           );
-          process.exit(1);
+          process.exitCode = 1;
+          return;
         }
         return;
       }
@@ -10468,7 +10474,7 @@ async function main(): Promise<void> {
       const sub = rest[0] ?? "status";
       const { mod, env } = await localMode();
       if (sub === "setup") {
-        const str = (k: string) => (typeof values[k] === "string" ? (values[k] as string) : undefined);
+        const str = (k: keyof typeof values) => (typeof values[k] === "string" ? (values[k] as string) : undefined);
         // `--model-key -` / `--transcribe-key -` read the key from stdin, so it
         // never sits in argv, shell history or an agent's command log.
         let keys: Awaited<ReturnType<typeof mod.resolveKeyFlags>>;
@@ -10952,4 +10958,10 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((e: Error) => die(e.message));
+main().catch((e: unknown) => {
+  if (e instanceof CliExit) {
+    process.exitCode = e.code;
+    return;
+  }
+  die(e instanceof Error ? e.message : String(e));
+});

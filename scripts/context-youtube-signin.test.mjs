@@ -9,10 +9,10 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const m = await import(join(here, "..", "dist", "context", "ytdlp.js"));
+const m = await import(pathToFileURL(join(here, "..", "dist", "context", "ytdlp.js")).href);
 
 // --- cookieArgs -------------------------------------------------------------
 assert.deepEqual(m.cookieArgs({}), [], "unset adds nothing");
@@ -30,6 +30,10 @@ assert.ok(m.isSignInWall("ERROR: [youtube] abc: Sign in to confirm you're not a 
 assert.ok(!m.isSignInWall("ERROR: [youtube] abc: Video unavailable"));
 
 // --- fetchVideoMeta turns the wall into youtube_sign_in_required --------------
+if (process.platform === "win32") {
+  process.stdout.write("✓ cookieArgs + isSignInWall passed (stub yt-dlp check SKIPPED on Windows: #! script)\n");
+  process.exit(0);
+}
 const dir = mkdtempSync(join(tmpdir(), "clipy-signin-"));
 const log = join(dir, "argv.log");
 const stub = join(dir, "yt-dlp");

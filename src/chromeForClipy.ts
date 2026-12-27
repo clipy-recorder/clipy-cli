@@ -269,9 +269,11 @@ export function markExtensionRecording(home: ChromeHome, recording: { recordingI
 
 function recordingInProgress(home: ChromeHome): string | null {
   const lock = join(chromeForClipyDir(home), "capture.lock");
-  if (existsSync(lock)) {
+  try {
     const owner = Number(readFileSync(lock, "utf8"));
     if (Number.isInteger(owner) && owner > 0 && processExists(owner)) return "a chrome-for-clipy session is recording";
+  } catch {
+    // no lock (or cleared concurrently)
   }
   try {
     const marker = JSON.parse(readFileSync(extensionRecordingFile(home), "utf8")) as { untilEpochMs?: number };

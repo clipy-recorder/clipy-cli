@@ -15,6 +15,10 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
+if (process.platform === "win32") {
+  process.stdout.write("context-playlist: SKIPPED on Windows (stub yt-dlp uses a #!/usr/bin/env node shebang)\n");
+  process.exit(0);
+}
 const cli = join(here, "..", "dist", "index.js");
 
 const dir = mkdtempSync(join(tmpdir(), "clipy-playlist-"));

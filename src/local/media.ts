@@ -15,23 +15,45 @@ export interface FfmpegRun {
   stderr: string;
 }
 
-export function runFfmpeg(ffmpeg: string, args: string[], signal?: AbortSignal): Promise<FfmpegRun> {
+const FFMPEG_TIMEOUT_MS = 10 * 60_000;
+const STDERR_TAIL_BYTES = 64_000;
+
+export function runFfmpeg(ffmpeg: string, args: string[], signal?: AbortSignal, timeoutMs = FFMPEG_TIMEOUT_MS): Promise<FfmpegRun> {
   return new Promise((resolve, reject) => {
-    const child = spawn(ffmpeg, args, { stdio: ["ignore", "ignore", "pipe"], signal });
-    let stderr = "";
-    child.stderr.setEncoding("utf8");
-    child.stderr.on("data", (chunk: string) => {
-      // Keep the tail only; ffmpeg can be chatty on long files.
-      stderr = (stderr + chunk).slice(-64_000);
+    const controller = new AbortController();
+    const onAbort = () => controller.abort(signal?.reason);
+    if (signal?.aborted) controller.abort(signal.reason);
+    else signal?.addEventListener("abort", onAbort, { once: true });
+    const timer = setTimeout(() => controller.abort(new Error(`ffmpeg timed out after ${Math.round(timeoutMs / 1000)}s`)), timeoutMs);
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const child = spawn(ffmpeg, args, { stdio: ["ignore", "ignore", "pipe"], signal: controller.signal });
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    child.stderr.on("data", (chunk: Buffer) => {
+      chunks.push(chunk);
+      totalBytes += chunk.length;
+      // Trim older chunks lazily so we avoid O(n) slicing on every event.
+      while (totalBytes > STDERR_TAIL_BYTES * 2 && chunks.length > 1) {
+        totalBytes -= chunks.shift()!.length;
+      }
     });
     child.on("error", (error: NodeJS.ErrnoException) => {
+      cleanup();
       if (error.code === "ENOENT") {
         reject(new Error(`ffmpeg was not found (${ffmpeg}). Install ffmpeg and try again; clipy doctor shows what is missing.`));
       } else {
         reject(error);
       }
     });
-    child.on("close", (code) => resolve({ code, stderr }));
+    child.on("close", (code) => {
+      cleanup();
+      const buf = Buffer.concat(chunks);
+      const tail = buf.length > STDERR_TAIL_BYTES ? buf.subarray(buf.length - STDERR_TAIL_BYTES) : buf;
+      resolve({ code, stderr: tail.toString("utf8") });
+    });
   });
 }
 

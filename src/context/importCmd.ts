@@ -1019,7 +1019,7 @@ interface CollectedFrames {
 async function collectFrames(
   compiled: Compiled,
   plan: number[] | FramePlanner,
-  opts: ImportOptions,
+  _opts: ImportOptions,
   /** `want`: keep the downloaded copy. `reuse`: a copy already in the folder. */
   keep: { want: boolean; reuse: string | null } = { want: false, reuse: null },
 ): Promise<CollectedFrames> {

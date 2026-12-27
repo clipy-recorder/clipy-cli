@@ -8,8 +8,9 @@ import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
-const m = await import(resolve("dist/linuxScreen.js"));
+const m = await import(pathToFileURL(resolve("dist/linuxScreen.js")).href);
 
 // --- parsers ---------------------------------------------------------------
 assert.deepEqual(
@@ -155,14 +156,18 @@ assert.equal(m.needsNewSegment(rect, { ...rect, width: 501 }, true), false, "a o
     writeFileSync(join(proc, String(pid), "comm"), `${comm}\n`);
     writeFileSync(join(proc, String(pid), "cmdline"), argv.join("\0") + "\0");
   };
-  fake(101, "ffmpeg", ["ffmpeg", "-f", "x11grab", "/tmp/clipy-session-a/segment-0.mkv"]);
-  fake(102, "ffmpeg", ["ffmpeg", "/tmp/clipy-session-b/segment-0.mkv"]);
-  fake(103, "sh", ["sh", "-c", "echo /tmp/clipy-session-a/segment-0.mkv"]);
-  fake(104, "ffmpeg", ["ffmpeg", "/tmp/clipy-session-ab/segment-0.mkv"]);
+  const sessA = join("/tmp", "clipy-session-a");
+  const sessB = join("/tmp", "clipy-session-b");
+  const sessAB = join("/tmp", "clipy-session-ab");
+  const sessC = join("/tmp", "clipy-session-c");
+  fake(101, "ffmpeg", ["ffmpeg", "-f", "x11grab", join(sessA, "segment-0.mkv")]);
+  fake(102, "ffmpeg", ["ffmpeg", join(sessB, "segment-0.mkv")]);
+  fake(103, "sh", ["sh", "-c", `echo ${join(sessA, "segment-0.mkv")}`]);
+  fake(104, "ffmpeg", ["ffmpeg", join(sessAB, "segment-0.mkv")]);
   mkdirSync(join(proc, "self"));
   try {
-    assert.deepEqual(m.orphanedCaptureProcesses("/tmp/clipy-session-a", proc), [101]);
-    assert.deepEqual(m.orphanedCaptureProcesses("/tmp/clipy-session-c", proc), []);
+    assert.deepEqual(m.orphanedCaptureProcesses(sessA, proc), [101]);
+    assert.deepEqual(m.orphanedCaptureProcesses(sessC, proc), []);
     assert.deepEqual(m.orphanedCaptureProcesses("/tmp/x", join(proc, "missing")), []);
   } finally {
     rmSync(proc, { recursive: true, force: true });
@@ -179,7 +184,7 @@ assert.equal(m.hasExited({ exitCode: null, signalCode: null }), false);
 console.log("linux-screen: parsers and arguments ok");
 
 // A recording's work directory is owner-only, and one that is not ours is refused.
-{
+if (process.platform !== "win32") {
   const base = mkdtempSync(join(tmpdir(), "clipy-private-"));
   try {
     const fresh = join(base, "a", "b");

@@ -31,7 +31,7 @@ export function agentProgram(name: string, env: NodeJS.ProcessEnv = process.env,
   if (platform !== "win32") return plain;
   // A copied environment is case-sensitive, and Windows spells it "Path".
   const key = Object.keys(env).find((k) => k.toUpperCase() === "PATH");
-  const separator = process.platform === "win32" ? ";" : ":";
+  const separator = platform === "win32" ? ";" : ":";
   for (const dir of (key ? (env[key] ?? "") : "").split(separator).filter(Boolean)) {
     const exe = join(dir, `${name}.exe`);
     if (existsSync(exe)) return { command: exe, before: [] };

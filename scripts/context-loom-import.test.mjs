@@ -13,7 +13,7 @@ import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -122,7 +122,7 @@ function runCli(port, extraArgs = []) {
         ...process.env,
         HOME: home,
         USERPROFILE: home,
-        PATH: `${binDir}:${process.env.PATH}`,
+        PATH: `${binDir}${delimiter}${process.env.PATH}`,
         CLIPY_API_KEY: "test-key",
         CLIPY_API_URL: `http://127.0.0.1:${port}`,
         CLIPY_LOOM_ORIGIN: `http://127.0.0.1:${port}`,

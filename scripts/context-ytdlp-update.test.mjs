@@ -11,11 +11,15 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { delimiter, join, dirname } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const ytdlpModule = join(here, "..", "dist", "context", "ytdlp.js");
+const ytdlpModule = pathToFileURL(join(here, "..", "dist", "context", "ytdlp.js")).href;
+if (process.platform === "win32") {
+  process.stdout.write("context-ytdlp-update: SKIPPED on Windows (stub uses a #!/usr/bin/env node shebang)\n");
+  process.exit(0);
+}
 // The stubs carry a `#!/usr/bin/env node` shebang, so node itself must stay
 // reachable on PATH even in the cases that are otherwise PATH-empty.
 const NODE_DIR = dirname(process.execPath);
@@ -123,7 +127,7 @@ const calls = (log) => (existsSync(log) ? readFileSync(log, "utf8").trim().split
   const ancient = new Date(Date.now() - 400 * DAY_MS);
   utimesSync(onPath, ancient, ancient);
 
-  const res = await resolveIn(home, `${binDir}:${NODE_DIR}`, log);
+  const res = await resolveIn(home, `${binDir}${delimiter}${NODE_DIR}`, log);
   assert.equal(res.status, 0, res.stderr);
   assert.equal(JSON.parse(res.stdout).bin, onPath, "a PATH copy is still used");
   assert.deepEqual(

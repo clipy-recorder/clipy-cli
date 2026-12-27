@@ -10,11 +10,11 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { spawn } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cli = resolve(here, "../dist/index.js");
-const recheck = await import(resolve(here, "../dist/recheck.js"));
+const recheck = await import(pathToFileURL(resolve(here, "../dist/recheck.js")).href);
 const fixture = JSON.parse(readFileSync(join(here, "fixtures/recheck-timeline.json"), "utf8"));
 const work = mkdtempSync(join(tmpdir(), "clipy-recheck-test-"));
 

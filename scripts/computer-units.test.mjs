@@ -286,7 +286,7 @@ try {
     put("node_modules/@openai/codex/bin/codex.js", "");
     put("claude.cmd", '@ECHO off\r\n"%~dp0\\node_modules\\claude\\claude.exe"   %*\r\n');
     put("node_modules/claude/claude.exe", "");
-    const env = { Path: `${join(work, "nothing")}:${bin}` };
+    const env = { Path: `${join(work, "nothing")};${bin}` };
     assert.deepEqual(agentProgram("codex", env, "win32"), { command: process.execPath, before: [join(bin, "node_modules/@openai/codex/bin/codex.js")] });
     assert.deepEqual(agentProgram("claude", env, "win32"), { command: join(bin, "node_modules/claude/claude.exe"), before: [] });
     put("claude.exe", "");

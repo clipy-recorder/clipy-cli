@@ -73,14 +73,15 @@ export interface QaScript {
 export class ScriptError extends Error {}
 
 export function slug(text: string, joiner = "-"): string {
+  const escaped = joiner.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
   return text
     .normalize("NFKD")
     .replace(/\p{M}+/gu, "")
     .toLowerCase()
     .replace(/[^a-z0-9]+/gu, joiner)
-    .replace(new RegExp(`^${joiner}+|${joiner}+$`, "gu"), "")
+    .replace(new RegExp(`^${escaped}+|${escaped}+$`, "gu"), "")
     .slice(0, 60)
-    .replace(new RegExp(`${joiner}+$`, "u"), "");
+    .replace(new RegExp(`${escaped}+$`, "u"), "");
 }
 
 /** Changes every text in a step, however deep. */
