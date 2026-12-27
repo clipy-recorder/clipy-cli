@@ -14,6 +14,7 @@
  * removes that and nothing else.
  */
 
+import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, delimiter, dirname, join } from "node:path";
 import {
@@ -30,7 +31,8 @@ import {
   removeApp,
 } from "./appInstall.js";
 import { compareVersions } from "./macBridge.js";
-import { installClaudePlugins, skillPathFor } from "./setup.js";
+import { ONLINE_COMMAND } from "./onDevice.js";
+import { claudePluginsHere, installClaudePlugins, skillPathFor } from "./setup.js";
 import {
   CLIPY_MARKETPLACE_NAME,
   CLIPY_PLUGINS,
@@ -60,7 +62,12 @@ export interface SetupReceipt {
   cli?: boolean;
   model?: string;
   speechEngine?: string;
+  /** Skill files setup created. */
   skills?: string[];
+  /** Skill files that were there before: where the person's own version is kept. */
+  kept?: Record<string, string>;
+  /** sha256 of each skill file as setup wrote it, so a later change to it is seen. */
+  wrote?: Record<string, string>;
   plugins?: string[];
 }
 
@@ -283,7 +290,7 @@ async function planCli(env: OneSetupEnv): Promise<PlannedStep> {
   return {
     id: "cli",
     name,
-    will: `the clipy command, version ${env.version}, with npm`,
+    will: current ? `the clipy command, from version ${current} to ${env.version}, with npm` : `the clipy command, version ${env.version}, with npm`,
     run: async () => {
       const result = await env.npm(["install", "--global", `@clipy/cli@${env.version}`, "--no-audit", "--no-fund", "--no-update-notifier", "--loglevel=error"]);
       if (result.code !== 0 || result.spawnError) {
@@ -382,14 +389,36 @@ function hasSkill(path: string, skill: string): boolean {
   }
 }
 
-async function hasPlugins(env: OneSetupEnv): Promise<boolean> {
-  const result = await env.setup.run("claude", ["plugin", "list", "--json"]);
-  try {
-    const list = JSON.parse(result.stdout) as Array<{ id?: string; enabled?: boolean; scope?: string }>;
-    return CLIPY_PLUGINS.every((name) => list.some((p) => p.id === `${name}@${CLIPY_MARKETPLACE_NAME}` && p.scope === "user"));
-  } catch {
-    return false;
+const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
+
+/** Someone else wrote this skill file: it was here before setup, or it changed after. */
+function isTheirs(receipt: SetupReceipt, path: string, text: string): boolean {
+  const wrote = receipt.wrote?.[path];
+  // 0.28.0 did not note what it wrote, only which files it created.
+  return wrote ? wrote !== sha256(text) : !receipt.skills?.includes(path);
+}
+
+/** Writes the bundled skill. A file that is the person's own is kept first, and undo puts it back. */
+function writeSkill(env: OneSetupEnv, target: SetupTarget, path: string): void {
+  const old = existsSync(path) ? readFileSync(path, "utf8") : null;
+  const receipt = readReceipt(env.receiptPath);
+  const theirs = old !== null && isTheirs(receipt, path, old);
+  if (theirs) {
+    // Beside the receipt, not in the skill's folder, which the agent reads.
+    const folder = join(dirname(env.receiptPath), "kept-skills");
+    mkdirSync(folder, { recursive: true });
+    const kept = join(folder, `${target}-${sha256(old).slice(0, 12)}.md`);
+    writeFileSync(kept, old);
+    record(env, (r) => {
+      r.kept = { ...r.kept, [path]: kept };
+      r.skills = r.skills?.filter((p) => p !== path);
+    });
+  } else if (old === null && !receipt.kept?.[path]) {
+    record(env, (r) => (r.skills = plus(r.skills, [path])));
   }
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, env.skill);
+  record(env, (r) => (r.wrote = { ...r.wrote, [path]: sha256(env.skill) }));
 }
 
 async function planAgent(env: OneSetupEnv, agent: FoundAgent): Promise<PlannedStep> {
@@ -398,22 +427,24 @@ async function planAgent(env: OneSetupEnv, agent: FoundAgent): Promise<PlannedSt
   const path = skillPathFor(target, env.setup);
   const plugins = target === "claude" && agent.command;
   const gets = plugins ? "/record, /watch, the Record with Clipy button and the Clipy skill" : "the Clipy skill";
-  if (hasSkill(path, env.skill) && (!plugins || (await hasPlugins(env)))) return settled(target, name, "present", gets);
+  const have = plugins ? await claudePluginsHere(env.setup) : new Set<string>();
+  const skillReady = hasSkill(path, env.skill);
+  const pluginsReady = !plugins || CLIPY_PLUGINS.every((plugin) => have.has(plugin));
+  if (skillReady && pluginsReady) return settled(target, name, "present", gets);
+  const newer = !skillReady && existsSync(path) ? "the current Clipy skill (yours is kept, and --undo puts it back)" : "the Clipy skill";
+  const parts = [...(pluginsReady ? [] : ["/record, /watch and the Record with Clipy button"]), ...(skillReady ? [] : [newer])];
   return {
     id: target,
     name,
-    will: gets,
+    will: parts.join(", and "),
     run: async () => {
       try {
-        const isNew = !existsSync(path);
-        mkdirSync(dirname(path), { recursive: true });
-        writeFileSync(path, env.skill);
-        if (isNew) record(env, (r) => (r.skills = plus(r.skills, [path])));
+        if (!skillReady) writeSkill(env, target, path);
       } catch (error) {
         return { id: target, name, status: "failed", detail: `could not write ${path}: ${(error as Error).message}` };
       }
-      if (plugins) {
-        const result = await installClaudePlugins(env.setup);
+      if (!pluginsReady) {
+        const result = await installClaudePlugins(env.setup, have);
         const added = result.plugins.filter((p) => p.installed && !p.alreadyInstalled).map((p) => p.name);
         if (added.length > 0) record(env, (r) => (r.plugins = plus(r.plugins, added)));
         if (!result.ok) {
@@ -432,7 +463,7 @@ async function planAgent(env: OneSetupEnv, agent: FoundAgent): Promise<PlannedSt
 
 const NAME_WIDTH = 18;
 
-export function renderPlan(plan: SetupPlan): string {
+export function renderPlan(plan: SetupPlan, opts: { dryRun?: boolean; onDevice?: boolean } = {}): string {
   const row = (mark: string, step: PlannedStep, text: string) => `  ${mark} ${step.name.padEnd(NAME_WIDTH)}${text}`;
   const todo = plan.steps.filter((s) => s.will !== null);
   const already = plan.steps.filter((s) => s.already !== undefined);
@@ -446,7 +477,13 @@ export function renderPlan(plan: SetupPlan): string {
     ...(skipped.length > 0 ? ["", "Left out:", ...skipped.map((s) => row("-", s, s.skipped ?? ""))] : []),
     ...(plan.agents.length === 0 ? ["", "No coding agent found here. Install Claude Code, Codex or Cursor, then run this again to connect it."] : []),
     "",
+    ...(nothing ? [] : [opts.dryRun ? `Nothing is installed yet. To install it: ${SETUP_COMMAND}` : `Only this list, nothing installed: ${SETUP_COMMAND} --dry-run`]),
     ...(todo.some((s) => s.id === "app") ? [`Everything but the app: ${SETUP_COMMAND} --no-app`] : []),
+    ...(plan.steps.some((s) => s.id === "app" && s.skipped === undefined)
+      ? opts.onDevice
+        ? ["", `Your recordings stay on this computer: nothing is sent to Clipy. (To change that: ${ONLINE_COMMAND})`, ""]
+        : ["", "If you sign in to the Clipy app, the audio of your recordings goes to Clipy, for a faster and more accurate transcript.", `To keep it all on this computer: ${SETUP_COMMAND} --on-device`, ""]
+      : []),
     `No account needed. To take it all out again: ${SETUP_COMMAND} --undo`,
   ].join("\n");
 }
@@ -511,26 +548,34 @@ export function undoList(receipt: SetupReceipt): string[] {
     ...(receipt.app ? [`the Clipy app (${receipt.app})`] : []),
     ...(receipt.plugins?.length ? [`the Claude Code plugins ${receipt.plugins.join(", ")}`] : []),
     ...(receipt.skills ?? []).map((path) => `the Clipy skill (${path})`),
+    ...Object.keys(receipt.kept ?? {}).map((path) => `the current Clipy skill (${path}); the one you had comes back`),
     ...(receipt.model ? [`the speech model (${receipt.model})`] : []),
     ...(receipt.speechEngine ? [`the speech engine (${receipt.speechEngine})`] : []),
     ...(receipt.cli ? ["the clipy command (npm, global)"] : []),
   ];
 }
 
+export interface UndoneStep {
+  what: string;
+  error?: string;
+  /** What happened instead of removing it. */
+  note?: string;
+}
+
 /** Removes what the receipt names. What could not be removed stays on it, so undo can be run again. */
-export async function undoSetup(env: OneSetupEnv): Promise<Array<{ what: string; error?: string }>> {
-  const done: Array<{ what: string; error?: string }> = [];
-  const attempt = async (what: string, remove: () => Promise<void> | void, clear: (r: SetupReceipt) => void) => {
+export async function undoSetup(env: OneSetupEnv): Promise<UndoneStep[]> {
+  const done: UndoneStep[] = [];
+  const attempt = async (what: string, remove: () => Promise<void> | void | string, clear: (r: SetupReceipt) => void) => {
     try {
-      await remove();
+      const note = await remove();
       record(env, clear);
-      done.push({ what });
+      done.push({ what, ...(note ? { note } : {}) });
     } catch (error) {
       done.push({ what, error: oneLine((error as Error).message) });
     }
   };
   const receipt = readReceipt(env.receiptPath);
-  const { app, plugins, skills, model, speechEngine } = receipt;
+  const { app, plugins, skills, kept, model, speechEngine } = receipt;
   if (app) await attempt("the Clipy app", () => removeApp(env.app, app), (r) => delete r.app);
   if (plugins?.length) {
     await attempt(
@@ -547,11 +592,35 @@ export async function undoSetup(env: OneSetupEnv): Promise<Array<{ what: string;
       (r) => delete r.plugins,
     );
   }
+  // A skill file that changed after setup wrote it is no longer setup's to touch.
+  const changed = (path: string) => existsSync(path) && isTheirs(receipt, path, readFileSync(path, "utf8"));
   for (const path of skills ?? []) {
     await attempt(
       `the Clipy skill (${path})`,
-      () => rmSync(path, { force: true }),
-      (r) => (r.skills = r.skills?.filter((p) => p !== path)),
+      () => {
+        if (changed(path)) return "changed since setup, so it stays";
+        rmSync(path, { force: true });
+      },
+      (r) => {
+        r.skills = r.skills?.filter((p) => p !== path);
+        delete r.wrote?.[path];
+      },
+    );
+  }
+  for (const [path, copy] of Object.entries(kept ?? {})) {
+    await attempt(
+      `the Clipy skill (${path})`,
+      () => {
+        if (changed(path)) return `changed since setup, so it stays; the one from before setup is ${copy}`;
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, readFileSync(copy, "utf8"));
+        rmSync(copy, { force: true });
+        return "yours is back";
+      },
+      (r) => {
+        delete r.kept?.[path];
+        delete r.wrote?.[path];
+      },
     );
   }
   // Both live in Clipy's own cache folder; a path anywhere else is not one setup wrote.
