@@ -322,6 +322,7 @@ if (!has("ffmpeg")) {
     assert.equal(lang.code, 2);
     assert.match(lang.stderr, /--language does not apply to an X post/);
   } finally {
+    server.closeAllConnections?.();
     server.close();
     rmSync(work, { recursive: true, force: true });
   }

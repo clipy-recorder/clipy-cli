@@ -11,8 +11,8 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { delimiter, join, dirname } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const ytdlpModule = join(here, "..", "dist", "context", "ytdlp.js");
@@ -21,34 +21,62 @@ const ytdlpModule = join(here, "..", "dist", "context", "ytdlp.js");
 const NODE_DIR = dirname(process.execPath);
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const EXE_NAME = process.platform === "win32" ? "yt-dlp.exe" : "yt-dlp";
 
 /** A yt-dlp that records every invocation, so "-U was run" is observable. */
 function writeStub(path, log) {
-  writeFileSync(
-    path,
-    `#!/usr/bin/env node
+  const source = `#!/usr/bin/env node
 const { appendFileSync } = require("node:fs");
 appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + "\\n");
 process.exit(0);
-`,
-  );
+`;
+  writeFileSync(path, source);
   chmodSync(path, 0o755);
+  if (process.platform === "win32") writeFileSync(`${path}.cjs`, source);
 }
 
 /** Runs resolveYtDlp in a child with HOME/PATH pinned; returns notify output. */
-function resolveIn(home, path, log) {
+function resolveIn(home, path, log, stubPath) {
   return new Promise((done) => {
+    const env = { ...process.env, HOME: home, USERPROFILE: home, STUB_LOG: log };
+    if (process.platform === "win32") {
+      for (const k of Object.keys(env)) if (k.toUpperCase() === "PATH") delete env[k];
+    }
+    env.PATH = path;
+    const nodeArgs = [];
+    if (process.platform === "win32" && stubPath) {
+      const preloadPath = join(dirname(log), "win32-preload.mjs");
+      writeFileSync(
+        preloadPath,
+        `import { createRequire, syncBuiltinESMExports } from "node:module";
+const require = createRequire(import.meta.url);
+const childProcess = require("node:child_process");
+const fakeExe = ${JSON.stringify(stubPath)}.toLowerCase();
+const fakeScript = ${JSON.stringify(`${stubPath}.cjs`)};
+const origSpawn = childProcess.spawn;
+childProcess.spawn = function spawn(cmd, args, opts) {
+  if (typeof cmd === "string" && cmd.toLowerCase() === fakeExe) {
+    return origSpawn.call(this, process.execPath, [fakeScript, ...(args ?? [])], opts);
+  }
+  return origSpawn.apply(this, arguments);
+};
+syncBuiltinESMExports();
+`,
+      );
+      nodeArgs.push("--import", pathToFileURL(preloadPath).href);
+    }
     const child = spawn(
       process.execPath,
       [
+        ...nodeArgs,
         "-e",
-        `import(${JSON.stringify(ytdlpModule)}).then(async (m) => {
+        `import(${JSON.stringify(pathToFileURL(ytdlpModule).href)}).then(async (m) => {
            const notes = [];
            const bin = await m.resolveYtDlp((x) => notes.push(x));
            process.stdout.write(JSON.stringify({ bin, notes }));
          });`,
       ],
-      { env: { ...process.env, HOME: home, USERPROFILE: home, PATH: path, STUB_LOG: log } },
+      { env },
     );
     let stdout = "";
     let stderr = "";
@@ -66,13 +94,13 @@ const calls = (log) => (existsSync(log) ? readFileSync(log, "utf8").trim().split
   const dir = mkdtempSync(join(tmpdir(), "clipy-upd-stale-"));
   const home = join(dir, "home");
   mkdirSync(join(home, ".clipy", "bin"), { recursive: true });
-  const managed = join(home, ".clipy", "bin", "yt-dlp");
+  const managed = join(home, ".clipy", "bin", EXE_NAME);
   const log = join(dir, "calls.log");
   writeStub(managed, log);
   const old = new Date(Date.now() - 30 * DAY_MS);
   utimesSync(managed, old, old);
 
-  const res = await resolveIn(home, NODE_DIR, log);
+  const res = await resolveIn(home, NODE_DIR, log, managed);
   assert.equal(res.status, 0, res.stderr);
   const { bin, notes } = JSON.parse(res.stdout);
   assert.equal(bin, managed, "the managed copy must be preferred");
@@ -86,7 +114,7 @@ const calls = (log) => (existsSync(log) ? readFileSync(log, "utf8").trim().split
     "the narration must say whose binary is being touched",
   );
   // The mtime stamp means the next import does not re-check immediately.
-  const res2 = await resolveIn(home, NODE_DIR, log);
+  const res2 = await resolveIn(home, NODE_DIR, log, managed);
   assert.equal(JSON.parse(res2.stdout).notes.length, 0, "a freshly checked copy must not re-check");
   assert.equal(calls(log).length, 1, "the update must not run twice in a row");
 }
@@ -97,13 +125,13 @@ const calls = (log) => (existsSync(log) ? readFileSync(log, "utf8").trim().split
   const dir = mkdtempSync(join(tmpdir(), "clipy-upd-fresh-"));
   const home = join(dir, "home");
   mkdirSync(join(home, ".clipy", "bin"), { recursive: true });
-  const managed = join(home, ".clipy", "bin", "yt-dlp");
+  const managed = join(home, ".clipy", "bin", EXE_NAME);
   const log = join(dir, "calls.log");
   writeStub(managed, log);
   const recent = new Date(Date.now() - 2 * DAY_MS);
   utimesSync(managed, recent, recent);
 
-  const res = await resolveIn(home, NODE_DIR, log);
+  const res = await resolveIn(home, NODE_DIR, log, managed);
   assert.equal(res.status, 0, res.stderr);
   assert.deepEqual(calls(log), [], "a 2-day-old copy must not be updated");
   assert.deepEqual(JSON.parse(res.stdout).notes, [], "and must not narrate anything");
@@ -117,13 +145,13 @@ const calls = (log) => (existsSync(log) ? readFileSync(log, "utf8").trim().split
   const binDir = join(dir, "bin");
   mkdirSync(home, { recursive: true });
   mkdirSync(binDir, { recursive: true });
-  const onPath = join(binDir, "yt-dlp");
+  const onPath = join(binDir, EXE_NAME);
   const log = join(dir, "calls.log");
   writeStub(onPath, log);
   const ancient = new Date(Date.now() - 400 * DAY_MS);
   utimesSync(onPath, ancient, ancient);
 
-  const res = await resolveIn(home, `${binDir}:${NODE_DIR}`, log);
+  const res = await resolveIn(home, `${binDir}${delimiter}${NODE_DIR}`, log, onPath);
   assert.equal(res.status, 0, res.stderr);
   assert.equal(JSON.parse(res.stdout).bin, onPath, "a PATH copy is still used");
   assert.deepEqual(

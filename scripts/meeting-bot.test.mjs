@@ -2,6 +2,7 @@
 // Unit tests for the meeting bot's pure parts: link parsing, names and wording,
 // the stop command, process arguments and the speaker timeline.
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import {
   chromeArgs,
   consentLine,
@@ -106,10 +107,11 @@ test("PulseAudio: a private server with one null sink", () => {
   assert.ok(args.includes("-n"), "no default config: nothing but the bot's own modules");
   assert.ok(args.includes("--daemonize=no"));
   assert.ok(args.includes("--exit-idle-time=-1"));
-  assert.ok(args.some((a) => a === "module-native-protocol-unix auth-anonymous=1 socket=/tmp/bot/pulse.sock"));
+  const sock = join("/tmp/bot", "pulse.sock");
+  assert.ok(args.some((a) => a === `module-native-protocol-unix auth-anonymous=1 socket=${sock}`));
   assert.ok(args.some((a) => a.startsWith(`module-null-sink sink_name=${MEETING_SINK} `)));
   const env = pulseEnv("/tmp/bot");
-  assert.equal(env.PULSE_SERVER, "unix:/tmp/bot/pulse.sock");
+  assert.equal(env.PULSE_SERVER, `unix:${sock}`);
   assert.equal(env.PULSE_SINK, MEETING_SINK);
 });
 

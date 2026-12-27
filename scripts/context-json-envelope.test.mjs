@@ -13,8 +13,8 @@ import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { delimiter, join, dirname } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cli = join(here, "..", "dist", "index.js");
@@ -26,30 +26,67 @@ mkdirSync(binDir);
 
 // A yt-dlp that reports a real video with zero caption tracks.
 const META = { id: "dQw4w9WgXcQ", title: "No captions here", duration: 42, subtitles: {}, automatic_captions: {} };
-writeFileSync(
-  join(binDir, "yt-dlp"),
-  `#!/usr/bin/env node
+const ytDlpStubSource = `#!/usr/bin/env node
 const meta = ${JSON.stringify(JSON.stringify(META))};
 if (process.argv.includes("-J")) { process.stdout.write(meta); process.exit(0); }
 process.stderr.write("ERROR: no subtitles\\n");
 process.exit(1);
-`,
-);
+`;
+writeFileSync(join(binDir, "yt-dlp"), ytDlpStubSource);
 chmodSync(join(binDir, "yt-dlp"), 0o755);
+
+const preloadArgs = [];
+if (process.platform === "win32") {
+  const fakeYtDlpStub = join(dir, "yt-dlp-stub.cjs");
+  writeFileSync(fakeYtDlpStub, ytDlpStubSource);
+  const preloadPath = join(dir, "win32-preload.mjs");
+  writeFileSync(
+    preloadPath,
+    `import { createRequire, syncBuiltinESMExports } from "node:module";
+const require = createRequire(import.meta.url);
+const fs = require("node:fs");
+const childProcess = require("node:child_process");
+const fakeExe = ${JSON.stringify(join(binDir, "yt-dlp.exe"))}.toLowerCase();
+const fakeScript = ${JSON.stringify(fakeYtDlpStub)};
+const origExistsSync = fs.existsSync;
+const origSpawn = childProcess.spawn;
+fs.existsSync = function existsSync(p) {
+  if (typeof p === "string" && p.toLowerCase() === fakeExe) return true;
+  return origExistsSync.apply(this, arguments);
+};
+childProcess.spawn = function spawn(cmd, args, opts) {
+  if (typeof cmd === "string" && cmd.toLowerCase() === fakeExe) {
+    return origSpawn.call(this, process.execPath, [fakeScript, ...(args ?? [])], opts);
+  }
+  return origSpawn.apply(this, arguments);
+};
+syncBuiltinESMExports();
+`,
+  );
+  preloadArgs.push("--import", pathToFileURL(preloadPath).href);
+}
 
 const video = join(dir, "clip.mp4");
 const made = spawnSync("ffmpeg", [
   "-v", "error", "-f", "lavfi", "-i", "testsrc=duration=4:size=320x240:rate=10",
   "-pix_fmt", "yuv420p", video,
 ]);
-assert.equal(made.status, 0, `could not build the test video: ${made.stderr}`);
+assert.equal(made.status, 0, `could not build the test video: ${made.error?.message || made.stderr}`);
 const vtt = join(dir, "clip.vtt");
 writeFileSync(vtt, "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nClick the button here.\n");
 
 function run(args, env = {}) {
   return new Promise((done) => {
-    const child = spawn(process.execPath, [cli, "context", "import", ...args], {
-      env: { ...process.env, HOME: home, USERPROFILE: home, PATH: `${binDir}:${process.env.PATH}`, ...env },
+    const childEnv = { ...process.env, HOME: home, USERPROFILE: home, ...env };
+    if (process.platform === "win32") {
+      const pathValue = "PATH" in env ? env.PATH : `${binDir}${delimiter}${process.env.PATH ?? ""}`;
+      for (const k of Object.keys(childEnv)) if (k.toUpperCase() === "PATH") delete childEnv[k];
+      childEnv.PATH = pathValue;
+    } else if (!("PATH" in env)) {
+      childEnv.PATH = `${binDir}${delimiter}${process.env.PATH ?? ""}`;
+    }
+    const child = spawn(process.execPath, [...preloadArgs, cli, "context", "import", ...args], {
+      env: childEnv,
     });
     let stdout = "";
     let stderr = "";

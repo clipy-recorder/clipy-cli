@@ -135,11 +135,12 @@ export function bridgeAppOutdated(appVersion: string | null | undefined): boolea
 }
 
 function pidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;
-  } catch {
-    return false;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
   }
 }
 
@@ -670,6 +671,7 @@ export function bridgeRequest(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      socket.destroy();
       reject(
         e.code === "ENOENT" || e.code === "ECONNREFUSED"
           ? new BridgeUnavailableError(
@@ -690,7 +692,7 @@ export function bridgeRequest(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      socket.end();
+      socket.destroy();
       try {
         const parsed = JSON.parse(buffer.slice(0, newline)) as BridgeOk | BridgeErr;
         if (parsed.ok) {

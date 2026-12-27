@@ -7,12 +7,27 @@
  */
 import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const m = await import(join(here, "..", "dist", "context", "ytdlp.js"));
+const win32Stubs = new Map();
+if (process.platform === "win32") {
+  const require = createRequire(import.meta.url);
+  const childProcess = require("node:child_process");
+  const origSpawn = childProcess.spawn;
+  childProcess.spawn = function spawn(cmd, args, opts) {
+    if (typeof cmd === "string") {
+      const script = win32Stubs.get(cmd.toLowerCase());
+      if (script) return origSpawn.call(this, process.execPath, [script, ...(args ?? [])], opts);
+    }
+    return origSpawn.apply(this, arguments);
+  };
+  syncBuiltinESMExports();
+}
+const m = await import(pathToFileURL(join(here, "..", "dist", "context", "ytdlp.js")).href);
 
 // --- cookieArgs -------------------------------------------------------------
 assert.deepEqual(m.cookieArgs({}), [], "unset adds nothing");
@@ -33,15 +48,18 @@ assert.ok(!m.isSignInWall("ERROR: [youtube] abc: Video unavailable"));
 const dir = mkdtempSync(join(tmpdir(), "clipy-signin-"));
 const log = join(dir, "argv.log");
 const stub = join(dir, "yt-dlp");
-writeFileSync(
-  stub,
-  `#!/usr/bin/env node
+const stubSource = `#!/usr/bin/env node
 require("node:fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + "\\n");
 process.stderr.write("ERROR: [youtube] jNQXAC9IVRw: Sign in to confirm you\\u2019re not a bot. Use --cookies-from-browser or --cookies for the authentication.\\n");
 process.exit(1);
-`,
-);
+`;
+writeFileSync(stub, stubSource);
 chmodSync(stub, 0o755);
+if (process.platform === "win32") {
+  const cjs = `${stub}.cjs`;
+  writeFileSync(cjs, stubSource);
+  win32Stubs.set(stub.toLowerCase(), cjs);
+}
 
 delete process.env.CLIPY_YTDLP_COOKIES_FROM_BROWSER;
 await assert.rejects(

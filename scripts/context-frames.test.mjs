@@ -25,7 +25,7 @@ const made = spawnSync("ffmpeg", [
   "-i", "testsrc=duration=5:size=320x240:rate=10",
   "-pix_fmt", "yuv420p", video,
 ]);
-assert.equal(made.status, 0, `could not build the test video: ${made.stderr}`);
+assert.equal(made.status, 0, `could not build the test video: ${made.error?.message || made.stderr}`);
 
 const vtt = join(dir, "clip.vtt");
 writeFileSync(
@@ -81,19 +81,24 @@ async function run(extraArgs, outDir, opts = {}) {
   const port = server.address().port;
 
   // spawn, not spawnSync: the mock server shares this event loop.
-  const result = await new Promise((resolveRun) => {
-    const child = spawn(
-      process.execPath,
-      [cli, "context", "import", video, "--transcript", vtt, "--output", outDir, "--sync", "--json", ...extraArgs],
-      { env: { ...process.env, CLIPY_API_KEY: "test-key", CLIPY_API_URL: `http://127.0.0.1:${port}` } },
-    );
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (d) => (stdout += d));
-    child.stderr.on("data", (d) => (stderr += d));
-    child.on("close", (status) => resolveRun({ status, stdout, stderr }));
-  });
-  server.close();
+  let result;
+  try {
+    result = await new Promise((resolveRun) => {
+      const child = spawn(
+        process.execPath,
+        [cli, "context", "import", video, "--transcript", vtt, "--output", outDir, "--sync", "--json", ...extraArgs],
+        { env: { ...process.env, CLIPY_API_KEY: "test-key", CLIPY_API_URL: `http://127.0.0.1:${port}` } },
+      );
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (d) => (stdout += d));
+      child.stderr.on("data", (d) => (stderr += d));
+      child.on("close", (status) => resolveRun({ status, stdout, stderr }));
+    });
+  } finally {
+    server.closeAllConnections?.();
+    server.close();
+  }
   return { ...result, seen };
 }
 
@@ -105,8 +110,9 @@ assert.equal(full.status, 0, `CLI failed: ${full.stderr}`);
 assert.ok(full.seen.create, "phase 1 never happened");
 assert.equal(full.seen.create.body.manifest.profile, "transcript", "phase 1 must upload the transcript profile");
 assert.equal(full.seen.create.body.manifest.source.fileName, "clip.mp4");
+const createJson = JSON.stringify(full.seen.create.body);
 assert.ok(
-  !JSON.stringify(full.seen.create.body).includes(dir),
+  !createJson.includes(dir) && !createJson.includes(JSON.stringify(dir).slice(1, -1)),
   "phase 1 payload leaked a local filesystem path",
 );
 

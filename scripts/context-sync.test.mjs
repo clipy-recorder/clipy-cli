@@ -16,7 +16,8 @@ const cli = join(here, "..", "dist", "index.js");
 
 const dir = mkdtempSync(join(tmpdir(), "clipy-sync-test-"));
 const video = join(dir, "clip.mp4");
-spawnSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc=duration=2:size=320x240:rate=10", "-pix_fmt", "yuv420p", video]);
+const made = spawnSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc=duration=2:size=320x240:rate=10", "-pix_fmt", "yuv420p", video]);
+assert.equal(made.status, 0, `could not build the test video: ${made.error?.message || made.stderr}`);
 const vtt = join(dir, "clip.vtt");
 writeFileSync(vtt, "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHello from the test fixture.\n\n00:00:01.000 --> 00:00:02.000\nSecond line of narration.\n");
 
@@ -53,49 +54,54 @@ const runCli = () =>
     child.on("close", (status) => resolveRun({ status, stdout, stderr }));
   });
 
-const run = await runCli();
+try {
+  const run = await runCli();
 
-assert.equal(run.status, 0, `CLI failed: ${run.stderr}`);
-assert.ok(received, "server received no request");
-assert.equal(received.method, "POST");
-assert.equal(received.url, "/api/v1/context-documents");
-assert.equal(received.auth, "Bearer test-key");
+  assert.equal(run.status, 0, `CLI failed: ${run.stderr}`);
+  assert.ok(received, "server received no request");
+  assert.equal(received.method, "POST");
+  assert.equal(received.url, "/api/v1/context-documents");
+  assert.equal(received.auth, "Bearer test-key");
 
-const b = received.body;
-assert.equal(typeof b.idempotencyKey, "string");
-assert.ok(b.idempotencyKey.length > 0);
-assert.deepEqual(b.tags, ["docs", "api"]);
-assert.equal(b.folderName, "Imports");
-assert.equal(typeof b.arecMarkdown, "string");
-assert.ok(b.arecMarkdown.startsWith("<!-- arec\nspec_version: 1.4\n"));
-assert.equal(b.manifest.bundleVersion, 1);
-assert.equal(b.manifest.arecVersion, "1.4");
-assert.equal(b.manifest.profile, "transcript");
-assert.equal(b.manifest.compiler.name, "@clipy/cli");
-assert.equal(b.manifest.source.kind, "local");
-assert.match(b.manifest.source.contentHash, /^[0-9a-f]{64}$/);
-assert.equal(b.transcript.source, "user_file");
-assert.equal(b.transcript.segments.length, 2);
-// The bundle must never carry source media or local paths.
-assert.equal(b.frames, undefined);
-assert.ok(!JSON.stringify(b).includes(dir), "payload leaked a local filesystem path");
+  const b = received.body;
+  assert.equal(typeof b.idempotencyKey, "string");
+  assert.ok(b.idempotencyKey.length > 0);
+  assert.deepEqual(b.tags, ["docs", "api"]);
+  assert.equal(b.folderName, "Imports");
+  assert.equal(typeof b.arecMarkdown, "string");
+  assert.ok(b.arecMarkdown.startsWith("<!-- arec\nspec_version: 1.4\n"));
+  assert.equal(b.manifest.bundleVersion, 1);
+  assert.equal(b.manifest.arecVersion, "1.4");
+  assert.equal(b.manifest.profile, "transcript");
+  assert.equal(b.manifest.compiler.name, "@clipy/cli");
+  assert.equal(b.manifest.source.kind, "local");
+  assert.match(b.manifest.source.contentHash, /^[0-9a-f]{64}$/);
+  assert.equal(b.transcript.source, "user_file");
+  assert.equal(b.transcript.segments.length, 2);
+  // The bundle must never carry source media or local paths.
+  assert.equal(b.frames, undefined);
+  const payloadJson = JSON.stringify(b);
+  assert.ok(!payloadJson.includes(dir) && !payloadJson.includes(JSON.stringify(dir).slice(1, -1)), "payload leaked a local filesystem path");
 
-const out = JSON.parse(run.stdout);
-assert.equal(out.synced, true);
-assert.equal(out.publicId, "abc123");
-assert.equal(out.refreshed, false);
+  const out = JSON.parse(run.stdout);
+  assert.equal(out.synced, true);
+  assert.equal(out.publicId, "abc123");
+  assert.equal(out.refreshed, false);
 
-// Second import of the same source: the server dedupes on source identity and
-// refreshes the document it already has. Same public id, no second entry.
-reply = { id: "ctx_1", publicId: "abc123", created: false, refreshed: true };
-const again = await runCli();
-server.close();
+  // Second import of the same source: the server dedupes on source identity and
+  // refreshes the document it already has. Same public id, no second entry.
+  reply = { id: "ctx_1", publicId: "abc123", created: false, refreshed: true };
+  const again = await runCli();
 
-assert.equal(again.status, 0, `re-import failed: ${again.stderr}`);
-assert.match(again.stderr, /Already in your Knowledge Base — refreshed ✓/);
-const outAgain = JSON.parse(again.stdout);
-assert.equal(outAgain.refreshed, true);
-assert.equal(outAgain.publicId, "abc123", "a refreshed import must keep the same public id");
+  assert.equal(again.status, 0, `re-import failed: ${again.stderr}`);
+  assert.match(again.stderr, /Already in your Knowledge Base — refreshed ✓/);
+  const outAgain = JSON.parse(again.stdout);
+  assert.equal(outAgain.refreshed, true);
+  assert.equal(outAgain.publicId, "abc123", "a refreshed import must keep the same public id");
+} finally {
+  server.closeAllConnections?.();
+  server.close();
+}
 
 process.stdout.write("✓ context sync payload matches the UploadContextPayload contract\n");
 process.stdout.write("✓ a re-imported source is reported as refreshed, not created\n");

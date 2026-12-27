@@ -5,8 +5,9 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { spawn } from "node:child_process";
+import { pathToFileURL } from "node:url";
 import {
   formatClock,
   imageSizeFromBytes,
@@ -105,9 +106,7 @@ const binDir = join(work, "bin");
 mkdirSync(binDir);
 const ffmpegArgsPath = join(work, "ffmpeg-args.json");
 const fakeFfmpeg = join(binDir, "ffmpeg");
-writeFileSync(
-  fakeFfmpeg,
-  `#!/usr/bin/env node
+const fakeFfmpegSource = `#!/usr/bin/env node
 const fs = require("node:fs");
 const out = process.argv[process.argv.length - 1];
 fs.writeFileSync(${JSON.stringify(ffmpegArgsPath)}, JSON.stringify(process.argv.slice(2)));
@@ -115,9 +114,40 @@ const mp4 = Buffer.alloc(4096);
 mp4.writeUInt32BE(24, 0);
 mp4.write("ftyp", 4, "ascii");
 fs.writeFileSync(out, mp4);
-`,
-);
+`;
+writeFileSync(fakeFfmpeg, fakeFfmpegSource);
 chmodSync(fakeFfmpeg, 0o755);
+
+const preloadArgs = [];
+if (process.platform === "win32") {
+  const fakeFfmpegStub = join(work, "ffmpeg-stub.cjs");
+  writeFileSync(fakeFfmpegStub, fakeFfmpegSource);
+  const preloadPath = join(work, "ffmpeg-preload.mjs");
+  writeFileSync(
+    preloadPath,
+    `import { createRequire, syncBuiltinESMExports } from "node:module";
+const require = createRequire(import.meta.url);
+const fs = require("node:fs");
+const childProcess = require("node:child_process");
+const fakeExe = ${JSON.stringify(join(binDir, "ffmpeg.exe"))}.toLowerCase();
+const fakeScript = ${JSON.stringify(fakeFfmpegStub)};
+const origExistsSync = fs.existsSync;
+const origSpawn = childProcess.spawn;
+fs.existsSync = function existsSync(p) {
+  if (typeof p === "string" && p.toLowerCase() === fakeExe) return true;
+  return origExistsSync.apply(this, arguments);
+};
+childProcess.spawn = function spawn(cmd, args, opts) {
+  if (typeof cmd === "string" && cmd.toLowerCase() === fakeExe) {
+    return origSpawn.call(this, process.execPath, [fakeScript, ...(args ?? [])], opts);
+  }
+  return origSpawn.apply(this, arguments);
+};
+syncBuiltinESMExports();
+`,
+  );
+  preloadArgs.push("--import", pathToFileURL(preloadPath).href);
+}
 
 const file = (name, bytes) => {
   const path = join(work, name);
@@ -176,8 +206,15 @@ const cli = resolve("dist/index.js");
 
 function run(args) {
   return new Promise((resolveRun) => {
-    const child = spawn(process.execPath, [cli, ...args, "--api-url", apiUrl, "--key", "clipy_test"], {
-      env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}`, NO_COLOR: "1" },
+    const env = { ...process.env, NO_COLOR: "1" };
+    if (process.platform === "win32") {
+      for (const k of Object.keys(env)) if (k.toUpperCase() === "PATH") delete env[k];
+      env.HOME = work;
+      env.USERPROFILE = work;
+    }
+    env.PATH = `${binDir}${delimiter}${process.env.PATH ?? ""}`;
+    const child = spawn(process.execPath, [...preloadArgs, cli, ...args, "--api-url", apiUrl, "--key", "clipy_test"], {
+      env,
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";
@@ -229,7 +266,7 @@ try {
     checkResult.markdown,
     new RegExp(`\\| 2 \\| Toast reads Saved after clicking Save \\| \\*\\*FAIL\\*\\* \\| no toast within 5 s \\\\\\| console: TypeError \\| \\[0:03\\]\\(${apiUrl.replace(/[.]/g, "\\.")}/video/proof1\\?t=3\\) \\|`),
   );
-  assert.match(checkResult.markdown, new RegExp(`Agent context \\(AREC\\): ${apiUrl}/video/proof1\\.arec`));
+  assert.match(checkResult.markdown, new RegExp(`Agent context \\(AREC\\): ${apiUrl.replace(/[.]/g, "\\.")}/video/proof1\\.arec`));
   assert.deepEqual(
     completes[0].narration.notes.map(({ startMs, text }) => ({ startMs, text })),
     [

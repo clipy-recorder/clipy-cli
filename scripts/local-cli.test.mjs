@@ -41,6 +41,7 @@ const api = createServer((req, res) => {
   res.end("{}");
 });
 await new Promise((r) => api.listen(0, "127.0.0.1", r));
+api.unref();
 const apiUrl = `http://127.0.0.1:${api.address().port}`;
 
 // A page for the headless web capture.
@@ -49,9 +50,12 @@ const site = createServer((_req, res) => {
   res.end('<html><body style="background:#2a6"><h1>Settings</h1><button>Save</button></body></html>');
 });
 await new Promise((r) => site.listen(0, "127.0.0.1", r));
+site.unref();
 const siteUrl = `http://127.0.0.1:${site.address().port}/`;
 
 after(async () => {
+  api.closeAllConnections?.();
+  site.closeAllConnections?.();
   await new Promise((r) => api.close(() => r()));
   await new Promise((r) => site.close(() => r()));
 });
@@ -62,9 +66,11 @@ function cliEnv(extra = {}) {
     if (k.startsWith("CLIPY_")) delete env[k];
   }
   delete env.XDG_CONFIG_HOME;
-  return {
+  const merged = {
     ...env,
     HOME: home,
+    USERPROFILE: home,
+    LOCALAPPDATA: join(home, "AppData", "Local"),
     CLIPY_API_URL: apiUrl,
     CLIPY_LOCAL_CONFIG: join(work, "local-config.json"),
     CLIPY_TEST_FETCH_LOG: fetchLog,
@@ -72,6 +78,10 @@ function cliEnv(extra = {}) {
     NO_COLOR: "1",
     ...extra,
   };
+  if (process.platform === "win32" && "PATH" in extra) {
+    for (const k of Object.keys(merged)) if (k !== "PATH" && k.toUpperCase() === "PATH") delete merged[k];
+  }
+  return merged;
 }
 
 /**
@@ -88,7 +98,16 @@ function runCli(args, { cwd = work, env = {}, timeoutMs = 180_000, input } = {})
     child.stdout.on("data", (d) => (stdout += d));
     child.stderr.on("data", (d) => (stderr += d));
     const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+    let settled = false;
+    child.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolveRun({ code: -1, stdout, stderr: `${stderr}${err.message}` });
+    });
     child.on("close", (code) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       resolveRun({ code, stdout, stderr });
     });
@@ -108,7 +127,7 @@ mkdirSync(join(loggedHome, ".config", "clipy"), { recursive: true });
 writeFileSync(join(loggedHome, ".config", "clipy", "config.json"), JSON.stringify({ apiKey: "clipy_saved_key", apiUrl }));
 const PROFILES = [
   { name: "no account", tag: "anon", env: {} },
-  { name: "with a key and a saved login", tag: "logged", env: { HOME: loggedHome, CLIPY_API_KEY: "clipy_test_key" } },
+  { name: "with a key and a saved login", tag: "logged", env: { HOME: loggedHome, USERPROFILE: loggedHome, LOCALAPPDATA: join(loggedHome, "AppData", "Local"), CLIPY_API_KEY: "clipy_test_key" } },
 ];
 
 async function assertValidArec(arecPath) {
@@ -395,13 +414,18 @@ for (const profile of PROFILES) describe(`local runs never touch the network (${
  * response line out, every request kept. `edition` is what its discovery file
  * says; the file is written to `file`.
  */
+let fakeBridgeSeq = 0;
 async function fakeBridge(file, edition, stopped = { status: "ready", message: "Ready" }, { localTakes = false, echoLocal = true } = {}) {
   const requests = [];
   let localTake = edition === "local";
   const dir = tempDir("clipy-lb-");
-  const socketPath = join(dir, "b.sock");
+  const socketPath =
+    process.platform === "win32" ? `\\\\.\\pipe\\clipy-lb-${process.pid}-${++fakeBridgeSeq}` : join(dir, "b.sock");
   const take = join(dir, "local-recordings", "8c1f2d0e-1111-4222-8333-944455556666");
+  const conns = new Set();
   const server = createNetServer((conn) => {
+    conns.add(conn);
+    conn.on("close", () => conns.delete(conn));
     let buf = "";
     conn.on("data", (d) => {
       buf += d;
@@ -441,7 +465,15 @@ async function fakeBridge(file, edition, stopped = { status: "ready", message: "
     file,
     JSON.stringify({ socketPath, token: "tok", pid: process.pid, appVersion: "0.9.0", protocolVersion: localTakes ? 4 : 3, edition, ...(localTakes ? { localTakes: true } : {}) }),
   );
-  return { requests, take, close: () => new Promise((r) => server.close(() => r())) };
+  return {
+    requests,
+    take,
+    close: async () => {
+      for (const c of conns) c.destroy();
+      await new Promise((r) => server.close(() => r()));
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
 }
 
 describe("Clipy Local through its agent bridge (--source mac-screen --local)", () => {
@@ -857,7 +889,8 @@ describe("sessions, folders, keys and flags", () => {
     assert.equal(forced.code, 0, forced.stderr);
     assert.ok(!existsSync(join(out, "frames", "000000999999.jpg")), "no stale frames after --force");
     assert.ok(existsSync(join(out, "my-notes.txt")));
-    assert.equal(statSync(out).mode & 0o777, 0o700, "take folders are private (L3)");
+    assert.ok(existsSync(out));
+    if (process.platform !== "win32") assert.equal(statSync(out).mode & 0o777, 0o700, "take folders are private (L3)");
     assertNoNetwork();
   });
 
@@ -917,7 +950,11 @@ describe("sessions, folders, keys and flags", () => {
   });
 });
 
-const modelsDir = join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "clipy-local", "models", "english-fast");
+const modelsBase =
+  process.platform === "win32"
+    ? process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local")
+    : process.env.XDG_CACHE_HOME || join(homedir(), ".cache");
+const modelsDir = join(modelsBase, "clipy-local", "models", "english-fast");
 const speechReady = process.env.CLIPY_TEST_MODELS === "1" && has("espeak-ng") && existsSync(join(modelsDir, "model.int8.onnx"));
 
 describe("on-device transcription", () => {
@@ -934,7 +971,10 @@ describe("on-device transcription", () => {
     assert.equal(mux.status, 0, String(mux.stderr));
     const out = join(work, "speech-take");
     const r = await runCli(["context", "import", spoken, "--local", "--out", out, "--json"], {
-      env: { XDG_CACHE_HOME: resolve(modelsDir, "..", "..", "..") },
+      env:
+        process.platform === "win32"
+          ? { LOCALAPPDATA: resolve(modelsDir, "..", "..", "..") }
+          : { XDG_CACHE_HOME: resolve(modelsDir, "..", "..", "..") },
     });
     assert.equal(r.code, 0, r.stderr);
     const result = JSON.parse(r.stdout);

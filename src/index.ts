@@ -143,6 +143,7 @@ import {
   cmdOrganize,
   cmdShare,
   cmdUpdate,
+  CliExitError,
   failure,
   type LibraryDeps,
 } from "./library.js";
@@ -1690,7 +1691,7 @@ function cmdMcp(): void {
   // `clipy mcp` IS the MCP server: it wraps `npx -y @clipy/mcp` with inherited
   // stdio, so MCP clients can be configured with `clipy mcp` directly.
   const npx = process.platform === "win32" ? "npx.cmd" : "npx";
-  const child = spawn(npx, ["-y", "@clipy/mcp"], { stdio: "inherit" });
+  const child = spawn(npx, ["-y", "@clipy/mcp"], { stdio: "inherit", shell: process.platform === "win32" });
   child.on("exit", (code) => process.exit(code ?? 0));
   child.on("error", (e) => die(`failed to launch @clipy/mcp via npx: ${e.message}`));
 }
@@ -10228,12 +10229,13 @@ async function main(): Promise<void> {
           const envelope = errorEnvelope(e);
           if (json) {
             process.stdout.write(`${JSON.stringify(envelope, null, 2)}\n`);
-            process.exit(1);
+            process.exitCode = 1;
+            return;
           }
           process.stderr.write(
             `${c.red("error:")} ${envelope.error as string}\n  to fix: ${envelope.remediation as string}\n`,
           );
-          process.exit(1);
+          process.exitCode = 1;
         }
         return;
       }
@@ -10891,4 +10893,10 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((e: Error) => die(e.message));
+main().catch((e: Error) => {
+  if (e instanceof CliExitError) {
+    process.exitCode = e.exitCode;
+    return;
+  }
+  die(e.message);
+});

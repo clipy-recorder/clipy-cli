@@ -13,14 +13,14 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { delimiter, dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cli = join(here, "..", "dist", "index.js");
-const { planLocalFrames, defaultFrameBudget } = await import(join(here, "..", "dist", "context", "localFramePlan.js"));
+const { planLocalFrames, defaultFrameBudget } = await import(pathToFileURL(join(here, "..", "dist", "context", "localFramePlan.js")).href);
 const { parseSceneScores, groupSceneChanges, MIN_SCENE_SCORE } = await import(
-  join(here, "..", "dist", "context", "sceneChanges.js")
+  pathToFileURL(join(here, "..", "dist", "context", "sceneChanges.js")).href
 );
 
 // ---------------------------------------------------------------------------
@@ -150,9 +150,7 @@ writeFileSync(
 
 const argvLog = join(dir, "yt-dlp-argv.log");
 const stub = join(binDir, "yt-dlp");
-writeFileSync(
-  stub,
-  `#!/usr/bin/env node
+const ytDlpStubSource = `#!/usr/bin/env node
 import { appendFileSync, copyFileSync } from "node:fs";
 const argv = process.argv.slice(2);
 appendFileSync(${JSON.stringify(argvLog)}, JSON.stringify(argv) + "\\n");
@@ -174,25 +172,63 @@ if (out !== -1 && process.env.CLIPY_STUB_DOWNLOAD !== "fail") {
 }
 process.stderr.write("ERROR: unable to download video data: HTTP Error 500\\n");
 process.exit(1);
-`,
-);
+`;
+writeFileSync(stub, ytDlpStubSource);
 chmodSync(stub, 0o755);
 writeFileSync(join(binDir, "package.json"), '{"type":"module"}\n');
 
-function runCli(args, extraEnv = {}) {
+function writeWin32Preload(filePath, overrides) {
+  const entries = overrides.map(([exe, script]) => [exe.toLowerCase(), script]);
+  writeFileSync(
+    filePath,
+    `import { createRequire, syncBuiltinESMExports } from "node:module";
+const require = createRequire(import.meta.url);
+const fs = require("node:fs");
+const childProcess = require("node:child_process");
+const overrides = new Map(${JSON.stringify(entries)});
+const origExistsSync = fs.existsSync;
+const origSpawn = childProcess.spawn;
+fs.existsSync = function existsSync(p) {
+  if (typeof p === "string" && overrides.has(p.toLowerCase())) return true;
+  return origExistsSync.apply(this, arguments);
+};
+childProcess.spawn = function spawn(cmd, args, opts) {
+  if (typeof cmd === "string") {
+    const script = overrides.get(cmd.toLowerCase());
+    if (script) return origSpawn.call(this, process.execPath, [script, ...(args ?? [])], opts);
+  }
+  return origSpawn.apply(this, arguments);
+};
+syncBuiltinESMExports();
+`,
+  );
+  return ["--import", pathToFileURL(filePath).href];
+}
+
+const ytDlpOverride = process.platform === "win32" ? [[join(binDir, "yt-dlp.exe"), join(dir, "yt-dlp-stub.mjs")]] : [];
+if (process.platform === "win32") writeFileSync(ytDlpOverride[0][1], ytDlpStubSource);
+const preloadArgs =
+  process.platform === "win32" ? writeWin32Preload(join(dir, "win32-preload.mjs"), ytDlpOverride) : [];
+
+function runCli(args, extraEnv = {}, preload = preloadArgs) {
   return new Promise((done) => {
-    const child = spawn(process.execPath, [cli, "context", "import", ...args, "--json"], {
-      env: {
-        ...process.env,
-        HOME: home,
-        USERPROFILE: home,
-        PATH: `${binDir}:${process.env.PATH}`,
-        // Nothing listens here. An import without --sync must never call out.
-        CLIPY_API_URL: "http://127.0.0.1:9",
-        CLIPY_API_KEY: "",
-        ...extraEnv,
-      },
-    });
+    const env = {
+      ...process.env,
+      HOME: home,
+      USERPROFILE: home,
+      // Nothing listens here. An import without --sync must never call out.
+      CLIPY_API_URL: "http://127.0.0.1:9",
+      CLIPY_API_KEY: "",
+      ...extraEnv,
+    };
+    if (process.platform === "win32") {
+      const pathValue = "PATH" in extraEnv ? extraEnv.PATH : `${binDir}${delimiter}${process.env.PATH ?? ""}`;
+      for (const k of Object.keys(env)) if (k.toUpperCase() === "PATH") delete env[k];
+      env.PATH = pathValue;
+    } else if (!("PATH" in extraEnv)) {
+      env.PATH = `${binDir}${delimiter}${process.env.PATH}`;
+    }
+    const child = spawn(process.execPath, [...preload, cli, "context", "import", ...args, "--json"], { env });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (d) => (stdout += d));
@@ -374,9 +410,20 @@ for (const [args, pattern] of [
   mkdirSync(brokenDir, { recursive: true });
   writeFileSync(join(brokenDir, "ffmpeg"), "#!/bin/sh\necho 'Invalid data found when processing input' >&2\nexit 1\n");
   chmodSync(join(brokenDir, "ffmpeg"), 0o755);
-  const run = await runCli([YT, "--transcript", vtt, "--output", join(dir, "out-broken")], {
-    PATH: `${brokenDir}:${binDir}:${process.env.PATH}`,
-  });
+  let brokenPreload = preloadArgs;
+  if (process.platform === "win32") {
+    const brokenFfmpegStub = join(dir, "broken-ffmpeg.cjs");
+    writeFileSync(brokenFfmpegStub, 'process.stderr.write("Invalid data found when processing input\\n");\nprocess.exit(1);\n');
+    brokenPreload = writeWin32Preload(join(dir, "win32-broken-preload.mjs"), [
+      ...ytDlpOverride,
+      [join(brokenDir, "ffmpeg.exe"), brokenFfmpegStub],
+    ]);
+  }
+  const run = await runCli(
+    [YT, "--transcript", vtt, "--output", join(dir, "out-broken")],
+    { PATH: `${brokenDir}${delimiter}${binDir}${delimiter}${process.env.PATH ?? ""}` },
+    brokenPreload,
+  );
   assert.equal(run.status, 0, `frames that cannot be cut must not fail the import: ${run.stderr}`);
   const json = JSON.parse(run.stdout);
   assert.equal(json.ok, true);

@@ -11,8 +11,8 @@ import { chromeAvailable, runCli, tempHome } from "./browser-helpers.mjs";
 import { startSite } from "./browser-site.mjs";
 import { CdpConnection } from "../dist/cdpClient.js";
 
-if (!chromeAvailable() || spawnSync("ffmpeg", ["-version"]).status !== 0) {
-  console.log("browser-finish: skipped, needs Chrome and ffmpeg");
+if (!chromeAvailable() || spawnSync("ffmpeg", ["-version"]).status !== 0 || spawnSync("ffprobe", ["-version"]).status !== 0) {
+  console.log("browser-finish: skipped, needs Chrome, ffmpeg, and ffprobe");
   process.exit(0);
 }
 

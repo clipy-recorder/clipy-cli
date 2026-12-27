@@ -13,8 +13,8 @@ import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { delimiter, dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cli = join(here, "..", "dist", "index.js");
@@ -28,17 +28,46 @@ mkdirSync(binDir);
 // yt-dlp stub: records that it was called at all. A Loom transcript must never
 // reach it.
 const argvLog = join(dir, "yt-dlp-argv.log");
-writeFileSync(
-  join(binDir, "yt-dlp"),
-  `#!/usr/bin/env node
+const ytDlpStubSource = `#!/usr/bin/env node
 import { appendFileSync } from "node:fs";
 appendFileSync(${JSON.stringify(argvLog)}, JSON.stringify(process.argv.slice(2)) + "\\n");
 process.stderr.write("stub yt-dlp: unexpected call\\n");
 process.exit(1);
-`,
-);
+`;
+writeFileSync(join(binDir, "yt-dlp"), ytDlpStubSource);
 chmodSync(join(binDir, "yt-dlp"), 0o755);
 writeFileSync(join(binDir, "package.json"), '{"type":"module"}\n');
+
+const preloadArgs = [];
+if (process.platform === "win32") {
+  const fakeYtDlpStub = join(dir, "yt-dlp-stub.mjs");
+  writeFileSync(fakeYtDlpStub, ytDlpStubSource);
+  const preloadPath = join(dir, "win32-preload.mjs");
+  writeFileSync(
+    preloadPath,
+    `import { createRequire, syncBuiltinESMExports } from "node:module";
+const require = createRequire(import.meta.url);
+const fs = require("node:fs");
+const childProcess = require("node:child_process");
+const fakeExe = ${JSON.stringify(join(binDir, "yt-dlp.exe"))}.toLowerCase();
+const fakeScript = ${JSON.stringify(fakeYtDlpStub)};
+const origExistsSync = fs.existsSync;
+const origSpawn = childProcess.spawn;
+fs.existsSync = function existsSync(p) {
+  if (typeof p === "string" && p.toLowerCase() === fakeExe) return true;
+  return origExistsSync.apply(this, arguments);
+};
+childProcess.spawn = function spawn(cmd, args, opts) {
+  if (typeof cmd === "string" && cmd.toLowerCase() === fakeExe) {
+    return origSpawn.call(this, process.execPath, [fakeScript, ...(args ?? [])], opts);
+  }
+  return origSpawn.apply(this, arguments);
+};
+syncBuiltinESMExports();
+`,
+  );
+  preloadArgs.push("--import", pathToFileURL(preloadPath).href);
+}
 
 const ID = "8961c11d90fd42d6a8d1bacc71834c90";
 const SHARE_URL = `https://www.loom.com/share/${ID}`;
@@ -117,17 +146,21 @@ function startServer(plan) {
 
 function runCli(port, extraArgs = []) {
   return new Promise((done) => {
-    const child = spawn(process.execPath, [cli, "context", "import", SHARE_URL, "--output", dir, "--json", ...extraArgs], {
-      env: {
-        ...process.env,
-        HOME: home,
-        USERPROFILE: home,
-        PATH: `${binDir}:${process.env.PATH}`,
-        CLIPY_API_KEY: "test-key",
-        CLIPY_API_URL: `http://127.0.0.1:${port}`,
-        CLIPY_LOOM_ORIGIN: `http://127.0.0.1:${port}`,
-      },
-    });
+    const env = {
+      ...process.env,
+      HOME: home,
+      USERPROFILE: home,
+      CLIPY_API_KEY: "test-key",
+      CLIPY_API_URL: `http://127.0.0.1:${port}`,
+      CLIPY_LOOM_ORIGIN: `http://127.0.0.1:${port}`,
+    };
+    if (process.platform === "win32") {
+      for (const k of Object.keys(env)) if (k.toUpperCase() === "PATH") delete env[k];
+      env.PATH = `${binDir}${delimiter}${process.env.PATH ?? ""}`;
+    } else {
+      env.PATH = `${binDir}${delimiter}${process.env.PATH}`;
+    }
+    const child = spawn(process.execPath, [...preloadArgs, cli, "context", "import", SHARE_URL, "--output", dir, "--json", ...extraArgs], { env });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (d) => (stdout += d));
@@ -144,6 +177,7 @@ async function scenario(plan, extraArgs = []) {
     const run = await runCli(port, extraArgs);
     return { run, seen, envelope: JSON.parse(run.stdout) };
   } finally {
+    server.closeAllConnections?.();
     server.close();
   }
 }
@@ -318,7 +352,7 @@ function bundleFilesFor() {
 {
   const guide = JSON.parse(
     await new Promise((done) => {
-      const child = spawn(process.execPath, [cli, "guide", "--json"], { env: { ...process.env, HOME: home } });
+      const child = spawn(process.execPath, [cli, "guide", "--json"], { env: { ...process.env, HOME: home, USERPROFILE: home } });
       let out = "";
       child.stdout.on("data", (d) => (out += d));
       child.on("close", () => done(out));

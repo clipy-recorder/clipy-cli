@@ -10,8 +10,8 @@ import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { delimiter, join, dirname } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cli = join(here, "..", "dist", "index.js");
@@ -33,9 +33,7 @@ const META = {
 };
 
 const stub = join(binDir, "yt-dlp");
-writeFileSync(
-  stub,
-  `#!/usr/bin/env node
+const ytDlpStubSource = `#!/usr/bin/env node
 import { appendFileSync } from "node:fs";
 appendFileSync(${JSON.stringify(argvLog)}, JSON.stringify(process.argv.slice(2)) + "\\n");
 if (process.argv.includes("-J")) {
@@ -47,11 +45,42 @@ if (process.argv.includes("-J")) {
 }
 process.stderr.write("stub yt-dlp: unexpected call\\n");
 process.exit(1);
-`,
-);
+`;
+writeFileSync(stub, ytDlpStubSource);
 chmodSync(stub, 0o755);
 // .mjs shim so the stub runs as ESM regardless of the ambient package.json.
 writeFileSync(join(binDir, "package.json"), '{"type":"module"}\n');
+
+const preloadArgs = [];
+if (process.platform === "win32") {
+  const fakeYtDlpStub = join(dir, "yt-dlp-stub.mjs");
+  writeFileSync(fakeYtDlpStub, ytDlpStubSource);
+  const preloadPath = join(dir, "win32-preload.mjs");
+  writeFileSync(
+    preloadPath,
+    `import { createRequire, syncBuiltinESMExports } from "node:module";
+const require = createRequire(import.meta.url);
+const fs = require("node:fs");
+const childProcess = require("node:child_process");
+const fakeExe = ${JSON.stringify(join(binDir, "yt-dlp.exe"))}.toLowerCase();
+const fakeScript = ${JSON.stringify(fakeYtDlpStub)};
+const origExistsSync = fs.existsSync;
+const origSpawn = childProcess.spawn;
+fs.existsSync = function existsSync(p) {
+  if (typeof p === "string" && p.toLowerCase() === fakeExe) return true;
+  return origExistsSync.apply(this, arguments);
+};
+childProcess.spawn = function spawn(cmd, args, opts) {
+  if (typeof cmd === "string" && cmd.toLowerCase() === fakeExe) {
+    return origSpawn.call(this, process.execPath, [fakeScript, ...(args ?? [])], opts);
+  }
+  return origSpawn.apply(this, arguments);
+};
+syncBuiltinESMExports();
+`,
+  );
+  preloadArgs.push("--import", pathToFileURL(preloadPath).href);
+}
 
 const vtt = join(dir, "mine.vtt");
 writeFileSync(
@@ -79,20 +108,24 @@ const port = server.address().port;
 
 function runCli(target, extraEnv = {}) {
   return new Promise((done) => {
+    const env = {
+      ...process.env,
+      HOME: home,
+      USERPROFILE: home,
+      CLIPY_API_KEY: "test-key",
+      CLIPY_API_URL: `http://127.0.0.1:${port}`,
+      ...extraEnv,
+    };
+    if (process.platform === "win32") {
+      for (const k of Object.keys(env)) if (k.toUpperCase() === "PATH") delete env[k];
+      env.PATH = `${binDir}${delimiter}${process.env.PATH ?? ""}`;
+    } else {
+      env.PATH = `${binDir}${delimiter}${process.env.PATH}`;
+    }
     const child = spawn(
       process.execPath,
-      [cli, "context", "import", target, "--transcript", vtt, "--output", dir, "--sync", "--json"],
-      {
-        env: {
-          ...process.env,
-          HOME: home,
-          USERPROFILE: home,
-          PATH: `${binDir}:${process.env.PATH}`,
-          CLIPY_API_KEY: "test-key",
-          CLIPY_API_URL: `http://127.0.0.1:${port}`,
-          ...extraEnv,
-        },
-      },
+      [...preloadArgs, cli, "context", "import", target, "--transcript", vtt, "--output", dir, "--sync", "--json"],
+      { env },
     );
     let stdout = "";
     let stderr = "";

@@ -40,6 +40,13 @@ const FETCH_TIMEOUT_MS = 30_000;
  * {ok:false, code, error, remediation, partial:null}. Codes are the stable
  * ones `clipy guide --json` lists; agents branch on them, never on the text.
  */
+export class CliExitError extends Error {
+  constructor(public readonly exitCode: number) {
+    super("");
+    this.name = "CliExitError";
+  }
+}
+
 export function failure(
   deps: Pick<LibraryDeps, "json" | "die">,
   code: string,
@@ -52,7 +59,8 @@ export function failure(
     process.stdout.write(
       `${JSON.stringify({ ok: false, code, error: message, remediation, partial }, null, 2)}\n`,
     );
-    process.exit(exitCode);
+    process.exitCode = exitCode;
+    throw new CliExitError(exitCode);
   }
   deps.die(remediation ? `${message}\n${remediation}` : message, exitCode);
 }

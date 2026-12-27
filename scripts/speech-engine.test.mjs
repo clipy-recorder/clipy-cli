@@ -9,10 +9,11 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFi
 import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { before, describe, it } from "node:test";
+import { pathToFileURL } from "node:url";
 import { cliRoot, fakeTranscribe, makeVideo, tempDir } from "./local-test-helpers.mjs";
 
-const engine = await import(resolve(cliRoot, "dist/local/speechEngine.js"));
-const local = await import(resolve(cliRoot, "dist/local/commands.js"));
+const engine = await import(pathToFileURL(resolve(cliRoot, "dist/local/speechEngine.js")).href);
+const local = await import(pathToFileURL(resolve(cliRoot, "dist/local/commands.js")).href);
 const CLI = join(cliRoot, "dist", "index.js");
 
 // ---- fakes -------------------------------------------------------------------
@@ -486,8 +487,8 @@ describe("installSpeechEngine", () => {
   });
 
   it("the folder follows the platform cache, or CLIPY_SPEECH_ENGINE_DIR", () => {
-    assert.equal(engine.speechEngineRoot({}, "darwin", "/Users/u"), "/Users/u/Library/Caches/clipy-local/speech-engine");
-    assert.equal(engine.speechEngineRoot({ XDG_CACHE_HOME: "/c" }, "linux", "/home/u"), "/c/clipy-local/speech-engine");
+    assert.equal(engine.speechEngineRoot({}, "darwin", "/Users/u"), join("/Users/u", "Library", "Caches", "clipy-local", "speech-engine"));
+    assert.equal(engine.speechEngineRoot({ XDG_CACHE_HOME: "/c" }, "linux", "/home/u"), join("/c", "clipy-local", "speech-engine"));
     assert.equal(engine.speechEngineRoot({ CLIPY_SPEECH_ENGINE_DIR: "/x" }, "linux", "/home/u"), "/x");
   });
 });
@@ -498,7 +499,12 @@ describe("the CLI binary", () => {
   /** A temp HOME holding a stand-in english-fast model, so the take needs the engine. */
   function homeWithModel() {
     const home = tempDir("clipy-speech-home-");
-    const cache = process.platform === "darwin" ? join(home, "Library", "Caches") : join(home, ".cache");
+    const cache =
+      process.platform === "win32"
+        ? join(home, "AppData", "Local")
+        : process.platform === "darwin"
+          ? join(home, "Library", "Caches")
+          : join(home, ".cache");
     const model = join(cache, "clipy-local", "models", "english-fast");
     mkdirSync(model, { recursive: true });
     writeFileSync(join(model, "model.int8.onnx"), "x");
@@ -511,7 +517,7 @@ describe("the CLI binary", () => {
     const env = { ...process.env };
     for (const k of Object.keys(env)) if (k.startsWith("CLIPY_")) delete env[k];
     delete env.XDG_CACHE_HOME;
-    return { ...env, HOME: home, CLIPY_LOCAL_CONFIG: join(home, "local.json"), CLIPY_SPEECH_ENGINE_DIR: join(home, "engine"), NO_COLOR: "1", ...extra };
+    return { ...env, HOME: home, USERPROFILE: home, LOCALAPPDATA: join(home, "AppData", "Local"), CLIPY_LOCAL_CONFIG: join(home, "local.json"), CLIPY_SPEECH_ENGINE_DIR: join(home, "engine"), NO_COLOR: "1", ...extra };
   }
 
   it("without a terminal, context import --local refuses before writing anything, with the command to run", () => {

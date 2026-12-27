@@ -9,10 +9,10 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { delimiter, dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cli = join(here, "..", "dist", "index.js");
@@ -43,9 +43,7 @@ const PLAYLIST = {
   ],
 };
 
-writeFileSync(
-  join(binDir, "yt-dlp"),
-  `#!/usr/bin/env node
+const ytDlpStubSource = `#!/usr/bin/env node
 import { appendFileSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
 appendFileSync(${JSON.stringify(argvLog)}, JSON.stringify(args) + "\\n");
@@ -81,10 +79,41 @@ if (args.includes("--write-subs") || args.includes("--write-auto-subs")) {
 }
 process.stderr.write("stub yt-dlp: unexpected call\\n");
 process.exit(1);
-`,
-);
+`;
+writeFileSync(join(binDir, "yt-dlp"), ytDlpStubSource);
 chmodSync(join(binDir, "yt-dlp"), 0o755);
 writeFileSync(join(binDir, "package.json"), '{"type":"module"}\n');
+
+const preloadArgs = [];
+if (process.platform === "win32") {
+  const fakeYtDlpStub = join(dir, "yt-dlp-stub.mjs");
+  writeFileSync(fakeYtDlpStub, ytDlpStubSource);
+  const preloadPath = join(dir, "win32-preload.mjs");
+  writeFileSync(
+    preloadPath,
+    `import { createRequire, syncBuiltinESMExports } from "node:module";
+const require = createRequire(import.meta.url);
+const fs = require("node:fs");
+const childProcess = require("node:child_process");
+const fakeExe = ${JSON.stringify(join(binDir, "yt-dlp.exe"))}.toLowerCase();
+const fakeScript = ${JSON.stringify(fakeYtDlpStub)};
+const origExistsSync = fs.existsSync;
+const origSpawn = childProcess.spawn;
+fs.existsSync = function existsSync(p) {
+  if (typeof p === "string" && p.toLowerCase() === fakeExe) return true;
+  return origExistsSync.apply(this, arguments);
+};
+childProcess.spawn = function spawn(cmd, args, opts) {
+  if (typeof cmd === "string" && cmd.toLowerCase() === fakeExe) {
+    return origSpawn.call(this, process.execPath, [fakeScript, ...(args ?? [])], opts);
+  }
+  return origSpawn.apply(this, arguments);
+};
+syncBuiltinESMExports();
+`,
+  );
+  preloadArgs.push("--import", pathToFileURL(preloadPath).href);
+}
 
 const uploads = [];
 // When set, the mock server asks for a frame of the video with this title.
@@ -133,19 +162,23 @@ const port = server.address().port;
 
 function runCli(args, extraEnv = {}) {
   return new Promise((done) => {
-    const child = spawn(process.execPath, [cli, "context", "import", ...args], {
-      env: {
-        ...process.env,
-        HOME: home,
-        USERPROFILE: home,
-        PATH: `${binDir}:${process.env.PATH}`,
-        CLIPY_API_KEY: "test-key",
-        CLIPY_API_URL: `http://127.0.0.1:${port}`,
-        CLIPY_PLAYLIST_DELAY_MS: "0",
-        CLIPY_PLAYLIST_RATE_LIMIT_WAIT_MS: "0",
-        ...extraEnv,
-      },
-    });
+    const env = {
+      ...process.env,
+      HOME: home,
+      USERPROFILE: home,
+      CLIPY_API_KEY: "test-key",
+      CLIPY_API_URL: `http://127.0.0.1:${port}`,
+      CLIPY_PLAYLIST_DELAY_MS: "0",
+      CLIPY_PLAYLIST_RATE_LIMIT_WAIT_MS: "0",
+      ...extraEnv,
+    };
+    if (process.platform === "win32") {
+      for (const k of Object.keys(env)) if (k.toUpperCase() === "PATH") delete env[k];
+      env.PATH = `${binDir}${delimiter}${process.env.PATH ?? ""}`;
+    } else {
+      env.PATH = `${binDir}${delimiter}${process.env.PATH}`;
+    }
+    const child = spawn(process.execPath, [...preloadArgs, cli, "context", "import", ...args], { env });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (d) => (stdout += d));
@@ -184,7 +217,7 @@ try {
     const first = await runCli(["https://youtu.be/aaaaaaaaaaa", "--output", out, "--json"]);
     const titled = JSON.parse(first.stdout).bundlePath;
     const legacy = join(out, "clipy-context-legacy");
-    spawnSync("mv", [titled, legacy]);
+    renameSync(titled, legacy);
     const again = await runCli(["https://youtu.be/aaaaaaaaaaa", "--output", out, "--json"]);
     assert.equal(again.status, 0, again.stderr);
     assert.equal(JSON.parse(again.stdout).bundlePath, legacy, "an existing bundle for the same video is found by its manifest");
@@ -435,13 +468,13 @@ try {
   // 8c. Index links survive URL delimiters in titles ("C# tutorial").
   // -------------------------------------------------------------------------
   {
-    const { indexLink } = await import(join(here, "..", "dist", "context", "playlist.js"));
+    const { indexLink } = await import(pathToFileURL(join(here, "..", "dist", "context", "playlist.js")).href);
     assert.equal(indexLink("01 - C# tutorial/recording.arec"), "01%20-%20C%23%20tutorial/recording.arec");
     assert.equal(indexLink("02 - 100% done? (part 1)/recording.arec"), "02%20-%20100%25%20done%3F%20%28part%201%29/recording.arec");
     assert.equal(indexLink("01 - Example) title/recording.arec"), "01%20-%20Example%29%20title/recording.arec");
     // An emoji across the length cap is dropped whole, never split, so the
     // index link can always be encoded.
-    const { folderNameFromTitle } = await import(join(here, "..", "dist", "context", "bundleName.js"));
+    const { folderNameFromTitle } = await import(pathToFileURL(join(here, "..", "dist", "context", "bundleName.js")).href);
     const capped = folderNameFromTitle("x".repeat(79) + "\u{1F389} tail");
     assert.equal(capped, "x".repeat(79));
     assert.doesNotThrow(() => indexLink(`${capped}/recording.arec`));
@@ -454,11 +487,47 @@ try {
   // 8d. Printed commands quote title-derived paths so a shell expands nothing.
   // -------------------------------------------------------------------------
   {
-    const { shellArg } = await import(join(here, "..", "dist", "context", "shellArg.js"));
+    const { shellArg } = await import(pathToFileURL(join(here, "..", "dist", "context", "shellArg.js")).href);
     const hostile = ["$(printf TITLE_SUBSTITUTED)", "`id`", "it's ${HOME} & more!", "a\"b", "", "plain-name_1.0"];
+    const bashBin =
+      process.platform !== "win32"
+        ? "bash"
+        : spawnSync("bash", ["--version"]).status === 0
+          ? "bash"
+          : [
+              join("C:", "Program Files", "Git", "bin", "bash.exe"),
+              join("C:", "Program Files", "Git", "usr", "bin", "bash.exe"),
+            ].find((p) => existsSync(p)) ?? null;
+    const decodePosixSingleQuoted = (token) => {
+      let out = "";
+      let inSingle = false;
+      for (let i = 0; i < token.length; i++) {
+        const ch = token[i];
+        if (inSingle) {
+          if (ch === "'") inSingle = false;
+          else out += ch;
+        } else if (ch === "'") {
+          inSingle = true;
+        } else if (ch === "\\" && token[i + 1] === "'") {
+          out += "'";
+          i++;
+        } else {
+          assert.match(ch, /^[A-Za-z0-9_@%+=:,./-]$/, `unsafe unquoted char ${JSON.stringify(ch)} in ${token}`);
+          out += ch;
+        }
+      }
+      assert.equal(inSingle, false, `unterminated single quote in ${token}`);
+      return out;
+    };
     for (const value of hostile) {
-      const echoed = spawnSync("bash", ["-c", `printf %s ${shellArg(value)}`], { encoding: "utf8" });
-      assert.equal(echoed.stdout, value, `bash changed ${JSON.stringify(value)} to ${JSON.stringify(echoed.stdout)}`);
+      const quoted = shellArg(value);
+      if (bashBin) {
+        const echoed = spawnSync(bashBin, ["-c", `printf %s ${quoted}`], { encoding: "utf8" });
+        assert.equal(echoed.status, 0, `bash failed for ${JSON.stringify(quoted)}: ${echoed.error?.message || echoed.stderr}`);
+        assert.equal(echoed.stdout, value, `bash changed ${JSON.stringify(value)} to ${JSON.stringify(echoed.stdout)}`);
+      } else {
+        assert.equal(decodePosixSingleQuoted(quoted), value, `unsafe quoting for ${JSON.stringify(value)}: ${quoted}`);
+      }
     }
     assert.equal(shellArg("plain-name_1.0"), "plain-name_1.0", "safe values print bare");
     assert.equal(shellArg("https://youtu.be/x?list=PL1&t=3"), "'https://youtu.be/x?list=PL1&t=3'");

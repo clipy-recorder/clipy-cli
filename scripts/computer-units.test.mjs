@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { askByElicitation, confirmText, makeAsker, promptPlan, YES } from "../dist/act/confirm.js";
 import { GrammarError, parseBatch, parseCommand } from "../dist/act/grammar.js";
@@ -286,7 +286,7 @@ try {
     put("node_modules/@openai/codex/bin/codex.js", "");
     put("claude.cmd", '@ECHO off\r\n"%~dp0\\node_modules\\claude\\claude.exe"   %*\r\n');
     put("node_modules/claude/claude.exe", "");
-    const env = { Path: `${join(work, "nothing")}:${bin}` };
+    const env = { Path: `${join(work, "nothing")}${delimiter}${bin}` };
     assert.deepEqual(agentProgram("codex", env, "win32"), { command: process.execPath, before: [join(bin, "node_modules/@openai/codex/bin/codex.js")] });
     assert.deepEqual(agentProgram("claude", env, "win32"), { command: join(bin, "node_modules/claude/claude.exe"), before: [] });
     put("claude.exe", "");

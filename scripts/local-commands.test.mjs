@@ -5,12 +5,39 @@
 // real binary.
 import assert from "node:assert/strict";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { before, describe, it } from "node:test";
+import { pathToFileURL } from "node:url";
 import { fakeTranscribe, makeVideo, tempDir } from "./local-test-helpers.mjs";
 
-const local = await import(resolve("dist/local/commands.js"));
-const media = await import(resolve("dist/local/media.js"));
+const win32Stubs = new Map();
+if (process.platform === "win32") {
+  const require = createRequire(import.meta.url);
+  const childProcess = require("node:child_process");
+  const origSpawn = childProcess.spawn;
+  childProcess.spawn = function spawn(cmd, args, opts) {
+    if (typeof cmd === "string") {
+      const script = win32Stubs.get(cmd.toLowerCase());
+      if (script) return origSpawn.call(this, process.execPath, [script, ...(args ?? [])], opts);
+    }
+    return origSpawn.apply(this, arguments);
+  };
+  syncBuiltinESMExports();
+}
+
+const local = await import(pathToFileURL(resolve("dist/local/commands.js")).href);
+const media = await import(pathToFileURL(resolve("dist/local/media.js")).href);
+
+function failingFfmpeg() {
+  if (process.platform !== "win32") return "/bin/false";
+  const dir = tempDir("clipy-fail-ffmpeg-");
+  const bin = join(dir, "false");
+  const cjs = `${bin}.cjs`;
+  writeFileSync(cjs, "process.exit(1);\n");
+  win32Stubs.set(bin.toLowerCase(), cjs);
+  return bin;
+}
 
 function captureIo() {
   const io = {
@@ -374,7 +401,7 @@ describe("a take is prepared before anything is recorded (H1)", () => {
     const prepared = await local.prepareLocalTake({ out: join(tempDir(), "take") }, e);
     // An ffmpeg that cannot run: the MP4 is moved in (no conversion needed),
     // then reading its duration fails.
-    prepared.ffmpeg = "/bin/false";
+    prepared.ffmpeg = failingFfmpeg();
     await assert.rejects(
       local.runLocalTake({ videoPath: captured, moveVideo: true, prepared, origin: { kind: "capture" }, json: true }, e),
       (error) => {
@@ -393,7 +420,7 @@ describe("a take is prepared before anything is recorded (H1)", () => {
     copyFileSync(video, captured);
     const { env: e } = env();
     const prepared = await local.prepareLocalTake({ out: join(tempDir(), "take") }, e);
-    prepared.ffmpeg = "/bin/false"; // a WebM needs ffmpeg to become recording.mp4, and that fails
+    prepared.ffmpeg = failingFfmpeg(); // a WebM needs ffmpeg to become recording.mp4, and that fails
     const error = await local
       .runLocalTake({ videoPath: captured, moveVideo: true, prepared, origin: { kind: "capture" }, json: true }, e)
       .catch((err) => err);
@@ -495,10 +522,12 @@ describe("output folders (M5, L3, L10)", () => {
   it("creates take folders readable by their owner only", async () => {
     const { env: e } = env();
     const explicit = await local.claimOutDir(join(tempDir(), "a", "b"), e);
-    assert.equal(statSync(explicit).mode & 0o777, 0o700);
+    assert.ok(existsSync(explicit));
+    if (process.platform !== "win32") assert.equal(statSync(explicit).mode & 0o777, 0o700);
     const home = tempDir("clipy-local-home-");
     const dated = await local.claimOutDir(undefined, { now: () => new Date(2026, 10, 18, 9, 5, 7), home });
-    assert.equal(statSync(dated).mode & 0o777, 0o700);
+    assert.ok(existsSync(dated));
+    if (process.platform !== "win32") assert.equal(statSync(dated).mode & 0o777, 0o700);
   });
 
   it("two takes started in the same second claim different default folders", async () => {
@@ -603,6 +632,11 @@ describe("a cancelled conversion keeps the original capture (Codex P1)", () => {
     const bin = join(dir, "ffmpeg");
     writeFileSync(bin, '#!/bin/sh\nfor last; do :; done\nprintf partial > "$last"\nexec sleep 30\n');
     chmodSync(bin, 0o755);
+    if (process.platform === "win32") {
+      const cjs = `${bin}.cjs`;
+      writeFileSync(cjs, 'require("node:fs").writeFileSync(process.argv[process.argv.length - 1], "partial");\nsetTimeout(() => {}, 30_000);\n');
+      win32Stubs.set(bin.toLowerCase(), cjs);
+    }
     return bin;
   }
 

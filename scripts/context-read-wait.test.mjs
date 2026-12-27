@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const cli = join(here, "..", "dist", "index.js");
 const dir = mkdtempSync(join(tmpdir(), "clipy-read-wait-"));
-const env = { ...process.env, HOME: join(dir, "home"), CLIPY_API_KEY: "" };
+const env = { ...process.env, HOME: join(dir, "home"), USERPROFILE: join(dir, "home"), CLIPY_API_KEY: "" };
 
 const doc = (status, body = "") =>
   `<!-- arec\nspec_version: 1.4\nprofile: recording\n-->\n\n# Take\n\n## Metadata\n\n- Status: ${status}\n- Recording id: abc\n\n${body}`;
@@ -38,9 +38,11 @@ function run(args) {
   writeFileSync(arec, doc("Preparing: video saved; transcript and frames are being added automatically."));
   const started = Date.now();
   const pending = run(["context", "read", arec, "--wait", "--timeout", "20"]);
-  setTimeout(() => writeFileSync(arec, doc("Moment selection pending")), 400);
-  setTimeout(() => writeFileSync(arec, doc("Complete", "## Transcript\n\nmake this button blue\n")), 1200);
+  const t1 = setTimeout(() => writeFileSync(arec, doc("Moment selection pending")), 400);
+  const t2 = setTimeout(() => writeFileSync(arec, doc("Complete", "## Transcript\n\nmake this button blue\n")), 1200);
   const result = await pending;
+  clearTimeout(t1);
+  clearTimeout(t2);
   assert.equal(result.code, 0, result.stderr);
   assert.match(result.stdout, /- Status: Complete/);
   assert.match(result.stdout, /make this button blue/);

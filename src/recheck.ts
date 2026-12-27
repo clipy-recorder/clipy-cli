@@ -28,6 +28,7 @@
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { CliExitError } from "./library.js";
 
 export const RECHECK_REPORT_VERSION = 1;
 /** clipy proof accepts 1-50 frames, and one frame is captured per step. */
@@ -1153,7 +1154,8 @@ export async function readOriginalRun(getJson: GetJson, publicId: string): Promi
   try {
     const body = await getJson(`${base}/key-moments`);
     if (Array.isArray(body.moments)) moments = body.moments as KeyMoment[];
-  } catch {
+  } catch (e) {
+    if (e instanceof CliExitError) throw e;
     // evidence only
   }
   let segments: TranscriptSegment[] = [];
@@ -1161,7 +1163,8 @@ export async function readOriginalRun(getJson: GetJson, publicId: string): Promi
     const body = await getJson(`${base}/transcript`);
     const t = body.transcript as Json | null | undefined;
     if (t && Array.isArray(t.segments)) segments = t.segments as TranscriptSegment[];
-  } catch {
+  } catch (e) {
+    if (e instanceof CliExitError) throw e;
     // evidence only
   }
 

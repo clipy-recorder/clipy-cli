@@ -7,6 +7,7 @@
  */
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { join, dirname } from "node:path";
@@ -129,6 +130,21 @@ for (const stderr of [
 
 // --- the loop itself, against a stub yt-dlp -------------------------------
 
+const win32Stubs = new Map();
+if (process.platform === "win32") {
+  const require = createRequire(import.meta.url);
+  const childProcess = require("node:child_process");
+  const origSpawn = childProcess.spawn;
+  childProcess.spawn = function spawn(cmd, args, opts) {
+    if (typeof cmd === "string") {
+      const script = win32Stubs.get(cmd.toLowerCase());
+      if (script) return origSpawn.call(this, process.execPath, [script, ...(args ?? [])], opts);
+    }
+    return origSpawn.apply(this, arguments);
+  };
+  syncBuiltinESMExports();
+}
+
 const { borrowYoutubeVideo } = await import(
   pathToFileURL(join(here, "..", "dist", "context", "videoFetch.js"))
 );
@@ -142,8 +158,14 @@ const dir = mkdtempSync(join(tmpdir(), "clipy-retry-"));
  */
 function makeStub(name, script) {
   const bin = join(dir, name);
-  writeFileSync(bin, `#!/usr/bin/env node\n${script}\n`);
+  const source = `#!/usr/bin/env node\n${script}\n`;
+  writeFileSync(bin, source);
   chmodSync(bin, 0o755);
+  if (process.platform === "win32") {
+    const cjs = `${bin}.cjs`;
+    writeFileSync(cjs, source);
+    win32Stubs.set(bin.toLowerCase(), cjs);
+  }
   return bin;
 }
 

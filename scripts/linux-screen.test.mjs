@@ -8,8 +8,9 @@ import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
-const m = await import(resolve("dist/linuxScreen.js"));
+const m = await import(pathToFileURL(resolve("dist/linuxScreen.js")).href);
 
 // --- parsers ---------------------------------------------------------------
 assert.deepEqual(
@@ -155,10 +156,10 @@ assert.equal(m.needsNewSegment(rect, { ...rect, width: 501 }, true), false, "a o
     writeFileSync(join(proc, String(pid), "comm"), `${comm}\n`);
     writeFileSync(join(proc, String(pid), "cmdline"), argv.join("\0") + "\0");
   };
-  fake(101, "ffmpeg", ["ffmpeg", "-f", "x11grab", "/tmp/clipy-session-a/segment-0.mkv"]);
-  fake(102, "ffmpeg", ["ffmpeg", "/tmp/clipy-session-b/segment-0.mkv"]);
-  fake(103, "sh", ["sh", "-c", "echo /tmp/clipy-session-a/segment-0.mkv"]);
-  fake(104, "ffmpeg", ["ffmpeg", "/tmp/clipy-session-ab/segment-0.mkv"]);
+  fake(101, "ffmpeg", ["ffmpeg", "-f", "x11grab", join("/tmp/clipy-session-a", "segment-0.mkv")]);
+  fake(102, "ffmpeg", ["ffmpeg", join("/tmp/clipy-session-b", "segment-0.mkv")]);
+  fake(103, "sh", ["sh", "-c", `echo ${join("/tmp/clipy-session-a", "segment-0.mkv")}`]);
+  fake(104, "ffmpeg", ["ffmpeg", join("/tmp/clipy-session-ab", "segment-0.mkv")]);
   mkdirSync(join(proc, "self"));
   try {
     assert.deepEqual(m.orphanedCaptureProcesses("/tmp/clipy-session-a", proc), [101]);
@@ -184,12 +185,12 @@ console.log("linux-screen: parsers and arguments ok");
   try {
     const fresh = join(base, "a", "b");
     m.ensurePrivateDir(fresh);
-    assert.equal(statSync(fresh).mode & 0o777, 0o700);
+    if (process.platform !== "win32") assert.equal(statSync(fresh).mode & 0o777, 0o700);
     const loose = join(base, "loose");
     mkdirSync(loose, { mode: 0o755 });
     m.ensurePrivateDir(loose);
-    assert.equal(statSync(loose).mode & 0o777, 0o700, "an existing directory is tightened");
-    symlinkSync(loose, join(base, "link"));
+    if (process.platform !== "win32") assert.equal(statSync(loose).mode & 0o777, 0o700, "an existing directory is tightened");
+    symlinkSync(loose, join(base, "link"), process.platform === "win32" ? "junction" : undefined);
     assert.throws(() => m.ensurePrivateDir(join(base, "link")), /not a directory owned by this user/);
     if (process.getuid?.() === 0) {
       const foreign = join(base, "foreign");

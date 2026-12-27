@@ -16,6 +16,7 @@ export function tempDir(prefix = "clipy-local-test-") {
 }
 
 export function has(cmd) {
+  if (process.platform === "win32") return spawnSync("where", [cmd]).status === 0;
   return spawnSync("sh", ["-c", `command -v ${cmd}`]).status === 0;
 }
 
@@ -84,7 +85,14 @@ export async function fakeProvider(respond) {
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const { port } = server.address();
-  return { baseUrl: `http://127.0.0.1:${port}/v1`, seen, close: () => new Promise((r) => server.close(() => r())) };
+  return {
+    baseUrl: `http://127.0.0.1:${port}/v1`,
+    seen,
+    close: () => {
+      server.closeAllConnections?.();
+      return new Promise((r) => server.close(() => r()));
+    },
+  };
 }
 
 const FIXTURE = join(repoRoot, "oss", "packages", "moments", "test", "fixtures", "flare-sample.json");
