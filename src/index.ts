@@ -101,6 +101,7 @@ import {
   saidYes,
 } from "./hostedOffer.js";
 import { openUrl } from "./openUrl.js";
+import { launchMcp, planMcpLaunch } from "./mcpLaunch.js";
 import { cmdContextImport } from "./context/importCmd.js";
 import { parseFrameAt } from "./context/frameAt.js";
 import { MAX_FRAMES_LIMIT } from "./context/localFramePlan.js";
@@ -1729,10 +1730,10 @@ async function cmdWait(
 function cmdMcp(): void {
   // `clipy mcp` IS the MCP server: it wraps `npx -y @clipy/mcp` with inherited
   // stdio, so MCP clients can be configured with `clipy mcp` directly.
-  const npx = process.platform === "win32" ? "npx.cmd" : "npx";
-  const child = spawn(npx, ["-y", "@clipy/mcp"], { stdio: "inherit" });
-  child.on("exit", (code) => process.exit(code ?? 0));
-  child.on("error", (e) => die(`failed to launch @clipy/mcp via npx: ${e.message}`));
+  launchMcp(planMcpLaunch(), {
+    onExit: (code) => process.exit(code),
+    onError: (message) => die(message),
+  });
 }
 
 // ---------------------------------------------------------------------------
