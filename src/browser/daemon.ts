@@ -65,7 +65,8 @@ export async function serve(): Promise<number> {
       .then((body) => {
         const { command, args } = JSON.parse(body) as { command: string; args?: Args };
         if (!session) throw new BrowserError("no_session", "the session is still starting");
-        return session.execute(String(command), args ?? {});
+        // Only the QA runner tries quietly: whatever an agent does is written down.
+        return session.execute(String(command), { ...args, trying: false });
       })
       .then((result) => reply(200, { ok: true, result }), (error) => reply(200, failure(error)));
   });

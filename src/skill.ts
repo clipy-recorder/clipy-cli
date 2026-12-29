@@ -15,7 +15,7 @@ description: Read and create Clipy screen recordings, turn screenshots or tool-n
 
 # Clipy — recordings you can read AND make
 
-Written for @clipy/cli + @clipy/mcp 0.29.0 (the two versions move in lockstep). If
+Written for @clipy/cli + @clipy/mcp 0.30.0 (the two versions move in lockstep). If
 \`clipy --version\` reports older, upgrade first: \`npm i -g @clipy/cli@latest\`.
 
 Clipy (clipy.online) is the screen recorder built to be agent-readable. Every
@@ -772,6 +772,12 @@ finish (\`clipy browser check --text "Saved"\`, or the \`check\` tool), then:
 
     clipy qa save --name <name>       # qa/<name>.json from the last run
     clipy qa run [<name>] --json      # again, without a model; exit 1 failed, 3 needs the user
+    clipy qa run --report qa.md --before before.json   # Markdown for a pull request, against
+                                      # what --json printed for the old version
+
+A check that something is there does not say it can be used: for a button the
+user has to press, add \`--usable\` (not covered, not disabled, in sight), and
+\`--fits\` checks that the page is no wider than the screen, and cuts no words off at its edge.
 
 Read what \`save\` warns about and tell the user. A step that needs the user's
 yes asks them on every run; do not remove or work around it.
@@ -1053,6 +1059,14 @@ clipy session stop      # waits for the app to process the take; prints the reco
 - The last stdout line is the absolute path of \`recording.arec\` (\`arec\` in the
   \`--json\` object). Give the user that path and read it yourself; frames and the
   video sit next to it.
+- To cut a take that the Clipy app keeps on this computer, use \`clipy edit\`. Read
+  its numbered lines first, try the cut, then save it. It makes a new recording
+  and leaves the original alone:
+  \`clipy edit <recording.arec> --read\`, then
+  \`clipy edit <recording.arec> --silences --ums --cut 1-3 --dry-run\`, then the
+  same without \`--dry-run\`. \`--only 12-20\` keeps just those lines, and
+  \`--captions\` and \`--zoom\` draw captions and a zoom on clicks into the picture. Do
+  only what the user asked for, and give them the new \`recording.arec\`.
 - Never upload a local take unless the user asks. Do not run \`clipy upload\` on
   it or start the session without \`--local\`. \`session stop --local\` refuses a
   session that would upload.

@@ -950,6 +950,8 @@ clipy browser open https://staging.example.com --task "Change the time zone"
 clipy browser snapshot
 clipy browser select @e4 "Europe/Paris"
 clipy browser check --text "Saved"     # what has to be true
+clipy browser check 'button "Save"' --usable   # in sight, not covered, not disabled
+clipy browser check --fits             # the page is no wider than the screen, and cuts no words off
 clipy browser finish
 
 clipy qa save --name time-zone         # writes qa/time-zone.json
@@ -970,6 +972,13 @@ clipy qa run time-zone --base-url http://localhost:3000
   scripts use.
 - **Exit codes:** 0 passed, 1 failed, 2 wrong command or script, 3 a step needs a
   person. `--json` prints the full report, with the recording of each run.
+- **At a phone's size.** `"screen": "mobile"` in a script, or `--screen mobile`,
+  gives the page a phone's size, touch and user agent (also `tablet`, or a size
+  such as `1440x900`). It is Chrome on your computer, so still try a real phone.
+- **For a pull request.** `--report qa.md` writes the result as Markdown. Run the
+  same scripts on the old version first (`clipy qa run --json > before.json`), and
+  `--before before.json` adds what the change did: fixed, broken, or worked before
+  too. A check that failed before and passes now is the proof that it was done.
 - **On Linux without a screen,** such as a CI machine:
   `xvfb-run -a clipy qa run --unattended --no-upload`.
 
@@ -1188,6 +1197,18 @@ transcript, warnings}`. The folder defaults to `~/clipy/recordings/<date-time>/`
 (readable by you only); pick one with `--out <dir>`. An `--out` folder that already
 holds files is refused, so a take never overwrites another; add `--force` to replace
 the take that is there.
+
+`clipy edit` cuts a recording that the Clipy app keeps on this computer, and
+saves the result as a new one. The original stays and nothing is uploaded. The
+app has to be open.
+
+```bash
+clipy edit <recording.arec> --read                    # numbered lines and pauses
+clipy edit <recording.arec> --silences --ums --cut 1-3
+clipy edit <recording.arec> --only 12-20 --title "How refunds work"
+clipy edit <recording.arec> --captions --zoom           # drawn into the picture
+clipy edit <recording.arec> --music ~/Music/song.mp3    # quieter while somebody speaks
+```
 
 The config file, the model provider, ffmpeg and the output folder are checked
 before anything is recorded, so a missing key or a typo stops the command at once.

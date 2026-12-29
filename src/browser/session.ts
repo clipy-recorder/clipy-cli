@@ -30,7 +30,7 @@ import { keyEvent } from "./keys.js";
 import { ScreencastRecorder, type RecordingResult } from "./recorder.js";
 import { firstLines, flat, pageChanges, type Rendered } from "./snapshot.js";
 import { checkWords, describeWhere, byName, type Replay, type Where } from "../qa/script.js";
-import { BrowserError, CLICKABLE, Tab, type Described, type Found } from "./tab.js";
+import { BrowserError, CLICKABLE, Tab, type Described, type Found, type Screen } from "./tab.js";
 
 export { BrowserError } from "./tab.js";
 
@@ -39,6 +39,8 @@ const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 const IDLE_MS = 15 * 60_000;
 /** How long the video shows the outline around the target before the click. */
 const SHOW_TARGET_MS = 350;
+/** Thrown before anything is done to the page. */
+const NOT_YET = new Set(["target_changed", "covered", "not_visible", "disabled"]);
 const DIALOG_ANSWER = "answer it with `clipy browser dialog accept` or `dismiss`";
 
 export interface OpenOptions {
@@ -58,6 +60,8 @@ export interface OpenOptions {
   notify?: (message: string) => void;
   /** For a QA script, which made everything in its tabs itself: they close when it ends. */
   closeTabs?: boolean;
+  /** The size of the page. Without it, a laptop's. */
+  screen?: Screen;
   /** Set by the daemon: written into the session file so the CLI can reach it. */
   endpoint?: { port: number; token: string };
 }
@@ -227,7 +231,7 @@ export class BrowserSession {
   }
 
   private async addTab(targetId: string): Promise<Tab> {
-    const tab = await Tab.attach(this.conn, `t${this.nextTab++}`, targetId);
+    const tab = await Tab.attach(this.conn, `t${this.nextTab++}`, targetId, this.opts.screen);
     this.tabs.push(tab);
     return tab;
   }
@@ -295,7 +299,11 @@ export class BrowserSession {
   /** Called once when the session is over, whoever ended it. */
   onEnd: () => void = () => {};
 
+  /** The caller tries again while the page is not ready, so that is not a step yet. */
+  private trying = false;
+
   private async runCommand(command: string, args: Args): Promise<Reply> {
+    this.trying = args.trying === true;
     if (this.ended) throw new BrowserError("no_session", "this session has ended; start one with `clipy browser open <url>`");
     if (command === "finish" || command === "close") return this.end(command === "finish" ? "done" : "stopped", text(args.summary));
     if (command === "note") return this.note(text(args.text));
@@ -483,8 +491,12 @@ export class BrowserSession {
           // Pages change under the pointer (menus, buttons that turn up on
           // hover), so point first, then find the place again.
           await this.active.hoverAt(point.x, point.y);
-          await sleep(60);
-          point = await this.active.clickPoint(job.target.found);
+          // What still moves would not be where the click lands.
+          for (let left = 10, was = point; left > 0; left--, was = point) {
+            await sleep(60);
+            point = await this.active.clickPoint(job.target.found);
+            if (Math.hypot(point.x - was.x, point.y - was.y) < 2) break;
+          }
         }
       }
       await readAgain();
@@ -499,7 +511,10 @@ export class BrowserSession {
       already = settled;
       step = log(true, seen, confirmed, undefined, at);
     } catch (error) {
-      log(false, "failed", confirmed, flat(error instanceof Error ? error.message : String(error), 300));
+      const notYet = error instanceof BrowserError && NOT_YET.has(error.code) && confirmed === "not_needed";
+      if (error instanceof BrowserError) error.notYet = notYet;
+      if (notYet) this.actions -= passive ? 0 : 1;
+      if (!notYet || !this.trying) log(false, "failed", confirmed, flat(error instanceof Error ? error.message : String(error), 300));
       throw error;
     }
     return { done: true, step: step.n, ...extra, ...(await this.aftermath(step, before, done, already)) };
@@ -571,7 +586,9 @@ export class BrowserSession {
   }
 
   private changed(was: string, now: string): BrowserError {
-    return new BrowserError("target_changed", `stopped: that element changed since you looked. It was ${was}, now it is ${now}. Take a new snapshot`);
+    const error = new BrowserError("target_changed", `stopped: that element changed since you looked. It was ${was}, now it is ${now}. Take a new snapshot`);
+    error.notYet = true;
+    return error;
   }
 
   private words(target: ActTarget, d: Described | null): string {
@@ -941,8 +958,10 @@ export class BrowserSession {
     const raw = text(args.target);
     const value = typeof args.value === "string" ? args.value : undefined;
     const gone = args.gone === true;
-    if ([words, url, raw || args.on].filter(Boolean).length !== 1 || (value !== undefined && !raw && !args.on)) {
-      throw new BrowserError("usage", "usage: clipy browser check <--text <words> | --url <pattern with *> | @ref|css [--value <text>]> [--gone]");
+    const usable = args.usable === true;
+    const fits = args.fits === true;
+    if ([words, url, raw || args.on, fits].filter(Boolean).length !== 1 || ((value !== undefined || usable) && !raw && !args.on) || (gone && (usable || fits))) {
+      throw new BrowserError("usage", "usage: clipy browser check <--text <words> | --url <pattern with *> | @ref|css [--value <text>] [--usable] | --fits> [--gone]");
     }
     if (this.active.dialog && !words) throw new BrowserError("dialog_open", `the page is asking: ${JSON.stringify(flat(this.active.dialog.message, 300))}; ${DIALOG_ANSWER}`);
     if (!this.active.dialog && !pageAllowed(await this.active.url())) throw new BrowserError("page_not_allowed", "this tab is not on a web page; open an http or https address");
@@ -975,6 +994,11 @@ export class BrowserSession {
           const now = await this.active.url();
           met = pattern.test(now);
           failure = `the address is ${flat(now.replace(/[?#].*$/u, ""), 200)}`;
+        } else if (fits) {
+          const over = await this.active.tooWide();
+          const cut = over <= 1 ? await this.active.cutOff() : [];
+          met = over <= 1 && !cut.length;
+          failure = cut.length ? `this runs over the edge: ${JSON.stringify(flat(cut[0], 80))}` : `it is ${over} pixels wider`;
         } else if (words) {
           met = oneSpace(await this.active.bodyText(gone)).includes(oneSpace(words)) || oneSpace(await this.active.spokenText(gone)).includes(oneSpace(words));
         } else {
@@ -986,6 +1010,10 @@ export class BrowserSession {
             met = (await this.active.fieldValue(found))?.trim() === value.trim();
             if (!met) failure = "it holds something else";
           }
+          if (met && usable) {
+            failure = await this.active.outOfReach(found);
+            met = !failure;
+          }
         }
       } catch (error) {
         const code = error instanceof BrowserError ? error.code : "";
@@ -995,11 +1023,11 @@ export class BrowserSession {
       }
       const passed = met !== null && met !== gone;
       if (passed || Date.now() >= until) {
-        const what = checkWords({ text: words, url, on, value, gone });
+        const what = checkWords({ text: words, url, on, value, gone, usable, fits });
         const step = this.run.step({
           action: { type: "check" }, target: null, ok: passed, verdict: passed ? "confirmed" : "failed",
           note: passed ? what : `expected that ${what}${failure ? `, but ${failure}` : ""}`, at: this.at(),
-          replay: { do: "check", ...(words ? { text: words } : url ? { url } : { on }), ...(value !== undefined ? { value } : {}), ...(gone ? { gone } : {}) },
+          replay: { do: "check", ...(words ? { text: words } : url ? { url } : fits ? { fits } : { on, ...(usable ? { usable } : {}) }), ...(value !== undefined ? { value } : {}), ...(gone ? { gone } : {}) },
         });
         if (this.recorder && !this.active.dialog) this.savePicture(step.n, await this.active.screenshot({ format: "jpeg" }).catch(() => null));
         if (!passed) throw new BrowserError("check_failed", `check failed: expected that ${what}${failure ? `, but ${failure}` : ""}`);

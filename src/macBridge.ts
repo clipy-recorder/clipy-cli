@@ -49,7 +49,16 @@ export class BridgeUnavailableError extends Error {
   }
 }
 
+/** The app answered, and said no. `code` is its word for why. */
+export class BridgeCommandError extends Error {
+  constructor(message: string, readonly code: string) {
+    super(message);
+  }
+}
+
 const REQUEST_TIMEOUT_MS = 15_000;
+/** `clipy edit` waits while the app writes the new video: minutes for a long one. */
+const EDIT_TIMEOUT_MS = 60 * 60_000;
 /** The first start waits for the person to answer the app's "allow AI agents to
  *  record?" dialog. Giving up sooner would leave a recording nobody stops when
  *  they press Allow after that. */
@@ -645,7 +654,7 @@ export function bridgeRequest(
   const localApp = info.edition === "local";
   const app = bridgeAppName(info);
   const appTitle = localApp ? "Clipy Local" : "The Clipy app";
-  const timeoutMs = cmd === "stop" ? (local ? LOCAL_STOP_TIMEOUT_MS : STOP_TIMEOUT_MS) : cmd === "start" ? START_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
+  const timeoutMs = cmd === "stop" ? (local ? LOCAL_STOP_TIMEOUT_MS : STOP_TIMEOUT_MS) : cmd === "start" ? START_TIMEOUT_MS : cmd === "edit" || cmd === "edit_read" ? EDIT_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
   // The official app keeps a take on this computer only when asked, on every start.
   const payload = cmd === "start" && local && !localApp ? { ...args, local: true } : args;
   return new Promise((resolvePromise, reject) => {
@@ -700,7 +709,7 @@ export function bridgeRequest(
         if (parsed.ok) {
           resolvePromise(parsed.data ?? {});
         } else {
-          reject(new Error(parsed.error?.message ?? "bridge error"));
+          reject(new BridgeCommandError(parsed.error?.message ?? "bridge error", parsed.error?.code ?? "bridge_error"));
         }
       } catch {
         reject(new Error(`unparseable response from the ${localApp ? "Clipy Local" : "Clipy app"} bridge`));

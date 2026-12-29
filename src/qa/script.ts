@@ -37,6 +37,10 @@ export interface QaStep {
   value?: string;
   /** check: it must not be there. */
   gone?: boolean;
+  /** check: a person could press the control at `on`: in sight, not covered, not disabled. */
+  usable?: boolean;
+  /** check: the page is no wider than the screen, and cuts no words off at its edge. */
+  fits?: boolean;
   key?: string;
   options?: string[];
   direction?: string;
@@ -65,12 +69,26 @@ export interface QaScript {
   title: string;
   kind: "browser" | "computer";
   baseUrl?: string;
+  /** "mobile", "tablet" or a size such as "1440x900". Browser scripts only. */
+  screen?: string;
   /** Values for ${name} in the steps. null: given when it runs. */
   vars?: Record<string, string | null>;
   steps: QaStep[];
 }
 
 export class ScriptError extends Error {}
+
+const SCREENS: Record<string, { width: number; height: number; mobile: true }> = {
+  mobile: { width: 390, height: 844, mobile: true },
+  tablet: { width: 768, height: 1024, mobile: true },
+};
+
+/** The page size a script or `--screen` names, or null when it names none. */
+export function screenOf(text: string): { width: number; height: number; mobile?: boolean } | null {
+  if (Object.hasOwn(SCREENS, text)) return SCREENS[text];
+  const size = /^(\d{3,4})x(\d{3,4})$/u.exec(text);
+  return size ? { width: Number(size[1]), height: Number(size[2]) } : null;
+}
 
 export function slug(text: string, joiner = "-"): string {
   return text
@@ -166,10 +184,11 @@ const FIELDS: Record<string, (v: unknown) => boolean> = {
   options: (v) => Array.isArray(v) && v.length > 0 && v.every((one) => typeof one === "string"),
   amount: (v) => typeof v === "number" && v > 0,
   at: (v) => isRecord(v) && Object.keys(v).length === 2 && [v.x, v.y].every((n) => typeof n === "number" && n >= 0 && n <= 1),
+  fits: (v) => v === true,
   button: (v) => v === "right" || v === "middle",
   direction: (v) => ["up", "down", "left", "right"].includes(v as string),
   ...Object.fromEntries(["url", "what", "text", "value", "key", "tab"].map((k) => [k, (v: unknown) => typeof v === "string"])),
-  ...Object.fromEntries(["gone", "double", "accept", "newTab"].map((k) => [k, (v: unknown) => typeof v === "boolean"])),
+  ...Object.fromEntries(["gone", "usable", "double", "accept", "newTab"].map((k) => [k, (v: unknown) => typeof v === "boolean"])),
 };
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -200,8 +219,11 @@ function missingFrom(s: QaStep, kind: QaScript["kind"]): string | null {
     case "check": {
       if (!browser && s.url) return "a computer script has no address to check";
       if (s.value !== undefined && !s.on) return '"value" needs "on"';
-      const looksFor = [s.text, s.url, s.on].filter((v) => v !== undefined && v !== "");
-      return looksFor.length === 1 ? null : 'needs one of "text", "url" or "on"';
+      if (!browser && (s.usable || s.fits)) return `"${s.fits ? "fits" : "usable"}" works in browser scripts only`;
+      if (s.usable && (!s.on || s.gone)) return s.on ? '"usable" and "gone" do not go together' : '"usable" needs "on"';
+      if (s.fits && s.gone) return '"fits" and "gone" do not go together';
+      const looksFor = [s.text, s.url, s.on, s.fits].filter((v) => v !== undefined && v !== "");
+      return looksFor.length === 1 ? null : `needs one of "text", "url"${browser ? ', "on" or "fits"' : ' or "on"'}`;
     }
     default: return null;
   }
@@ -222,6 +244,7 @@ export function parseScript(json: string, where: string): QaScript {
   if (raw.kind !== "browser" && raw.kind !== "computer") return bad('"kind" is browser or computer');
   if (typeof raw.name !== "string" || !raw.name) return bad('"name" is missing');
   if (raw.baseUrl !== undefined && (typeof raw.baseUrl !== "string" || !baseOf(raw.baseUrl))) return bad('"baseUrl" is an http or https address');
+  if (raw.screen !== undefined && (raw.kind !== "browser" || typeof raw.screen !== "string" || !screenOf(raw.screen))) return bad('"screen" is mobile, tablet or a size such as 1440x900, in a browser script');
   const vars = raw.vars ?? {};
   if (!isRecord(vars) || Object.values(vars).some((v) => v !== null && typeof v !== "string")) return bad('"vars" holds text, or null for a value given when it runs');
   if (!Array.isArray(raw.steps) || raw.steps.length === 0) return bad('"steps" is empty');
@@ -331,9 +354,11 @@ export function describeQaStep(s: QaStep): string {
 }
 
 /** What a check looks for: `"Saved" is shown`. The value of a field is left out. */
-export function checkWords(c: Pick<QaStep, "text" | "url" | "on" | "value" | "gone">): string {
+export function checkWords(c: Pick<QaStep, "text" | "url" | "on" | "value" | "gone" | "usable" | "fits">): string {
+  if (c.fits) return "the page fits the width of the screen";
   if (c.url) return `the address ${c.gone ? "is not" : "is"} ${oneLine(c.url, 120)}`;
   if (c.text) return `"${oneLine(c.text, 120)}" is ${c.gone ? "not " : ""}shown`;
   if (c.value !== undefined) return `${describeWhere(c.on)} ${c.gone ? "does not hold" : "holds"} the expected value`;
+  if (c.usable) return `${describeWhere(c.on)} can be pressed`;
   return `${describeWhere(c.on)} is ${c.gone ? "not " : ""}there`;
 }

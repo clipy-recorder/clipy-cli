@@ -1042,6 +1042,13 @@ ${c.bold("LOCAL")} ${c.dim("(--local: no Clipy account, no video uploaded)")}
     --out <dir>       Output folder (default ~/clipy/recordings/<date-time>/).
                       A folder that holds files is refused; --force replaces
                       the take in it. Checked, with the config, before recording
+  edit <recording.arec> [--read] [--silences] [--ums] [--cut <part>]... [--only <part>]...
+                                    [--captions] [--zoom]
+                                    Cut a recording that the Clipy app keeps on this
+                                    computer and save it as a new one: pauses, ums,
+                                    lines, exact words or times. The original stays,
+                                    nothing is uploaded. The app has to be open.
+                                    More: clipy edit --help
   sources --local                   Screens and windows the local recorder can use
                                     (add --source mac-screen for Clipy Local's ids)
   local setup [flags]               Choose who picks spoken moments and who transcribes
@@ -9641,8 +9648,8 @@ function cmdGuide(json: boolean): void {
       cmdDoc(
         "qa",
         "clipy qa <save|run|list> [--json]",
-        "Turn a finished clipy browser, clipy do or clipy computer run into a test and repeat it without a model. During the run, `clipy browser check --text \"Saved\"` (or the check tool) states what has to be true. `qa save [runId] [--name <n>] [--check \"<words>\"]` writes qa/<name>.json from the last run and returns {path,steps,warnings}; tell the person what the warnings say. `qa run [name|file ...]` does every script in qa/ or the named ones and returns {ok,passed,failed,needsPerson,results:[{name,outcome,steps:[{n,step,outcome,error}],watchUrl,arec,screenshot,runDir}]}; --base-url runs the same test on another address and --set name=value (or CLIPY_QA_<NAME>) gives typed values, which are not stored. A step that sends, deletes, pays or submits asks the person on every run; with --unattended, in CI or with no screen it is not done and the outcome is needs_person. Exit codes: 0 passed, 1 failed, 2 wrong command or script, 3 a step needs a person.",
-        ["--name", "--check", "--dir", "--force", "--base-url", "--set", "--instance", "--timeout", "--mode", "--unattended", "--local", "--out", "--no-upload", "--no-record", "--json"],
+        "Turn a finished clipy browser, clipy do or clipy computer run into a test and repeat it without a model. During the run, `clipy browser check --text \"Saved\"` (or the check tool) states what has to be true. `qa save [runId] [--name <n>] [--check \"<words>\"]` writes qa/<name>.json from the last run and returns {path,steps,warnings}; tell the person what the warnings say. `qa run [name|file ...]` does every script in qa/ or the named ones and returns {ok,passed,failed,needsPerson,results:[{name,outcome,steps:[{n,step,outcome,error}],watchUrl,arec,screenshot,runDir}]}; --base-url runs the same test on another address and --set name=value (or CLIPY_QA_<NAME>) gives typed values, which are not stored. --screen mobile (or tablet, or 1440x900; also \"screen\" in a script) does it at a phone's size, in Chrome on this computer. --report <file.md> writes the result as Markdown for a pull request, and --before <file.json> (what --json printed for the old version) adds whether the change fixed or broke each test. A step that sends, deletes, pays or submits asks the person on every run; with --unattended, in CI or with no screen it is not done and the outcome is needs_person. Exit codes: 0 passed, 1 failed, 2 wrong command or script, 3 a step needs a person.",
+        ["--name", "--check", "--dir", "--force", "--base-url", "--set", "--instance", "--screen", "--report", "--before", "--timeout", "--mode", "--unattended", "--local", "--out", "--no-upload", "--no-record", "--json"],
       ),
       cmdDoc(
         "record --local",
@@ -9673,6 +9680,12 @@ function cmdGuide(json: boolean): void {
         "clipy local setup [--model-provider openrouter|openai|gemini|groq|ollama|lmstudio|custom|none] [--model-key -] [--model m] [--base-url u] [--transcribe local-english|local-multilingual|openai|groq|deepgram|assemblyai|elevenlabs|gemini|revai|none] [--transcribe-key -] [--json]",
         "Saves local mode's settings (config file mode 0600; keys are never printed). The model provider reads the transcript to pick spoken references; no provider means rules only. Transcription defaults to the on-device english-fast model. Keys: prefer the CLIPY_MODEL_API_KEY and CLIPY_TRANSCRIBE_API_KEY env vars; `--model-key -` or `--transcribe-key -` reads the key from stdin (one line). A literal key still works but can stay in shell history and the process list, and a note says so. Env vars override the file: CLIPY_MODEL_PROVIDER, CLIPY_MODEL_BASE_URL, CLIPY_MODEL_API_KEY, CLIPY_MODEL, CLIPY_TRANSCRIBE, CLIPY_TRANSCRIBE_API_KEY, CLIPY_TRANSCRIBE_MODEL, CLIPY_TRANSCRIBE_BASE_URL, CLIPY_LOCAL_CONFIG.",
         ["--model-provider", "--model-key", "--model", "--base-url", "--transcribe", "--transcribe-key", "--json"],
+      ),
+      cmdDoc(
+        "edit",
+        "clipy edit <recording.arec or its folder> (--read | [--silences] [--ums] [--captions] [--zoom] [--cut <part>]... [--only <part>]... [--keep <part>]...) [--title t] [--dry-run] [--json]",
+        "Cuts a recording that the Clipy app or Clipy Local keeps on this computer and saves the result as a new recording with its own AREC; the original never changes and nothing is uploaded. The app has to be open. --read --json gives {title, durationSeconds, lines:[{line, seconds:[from,to], text}], silences:[[from,to]], findsUms}. A <part> is lines (4 or 4-9), exact words of a line (\"4: the words\") or a time (12.5s-20s, 1:05-1:20). --only keeps just those parts; --keep protects parts from the other flags. --dry-run returns the cuts and saves nothing. --json: {sourceSeconds, durationSeconds, cuts:[[from,to]], saved, id, title, arecPath, videoPath, openUrl}.",
+        ["--read", "--silences", "--ums", "--cut", "--only", "--keep", "--title", "--dry-run", "--json"],
       ),
       cmdDoc("local status", "clipy local status [--json]", "Local mode at a glance: config file path, moment selection, transcription, which speech models are installed, whether the speech engine is installed, and whether screen capture is ready. Never fails.", ["--json"]),
       cmdDoc(
@@ -9796,6 +9809,11 @@ async function main(): Promise<void> {
   if (rawArgv[0] === "qa") {
     const { qaCommand } = await import("./qa/cli.js");
     process.exit(await qaCommand(rawArgv.slice(1)));
+  }
+  if (rawArgv[0] === "edit") {
+    const { editCommand } = await import("./editCmd.js");
+    process.exitCode = await editCommand(rawArgv.slice(1));
+    return;
   }
   const ddIndex = rawArgv.indexOf("--");
   const childArgv = ddIndex >= 0 ? rawArgv.slice(ddIndex + 1) : [];

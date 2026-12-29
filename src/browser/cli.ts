@@ -27,7 +27,7 @@ the background, and records the run.
   scroll [up|down|left|right] [pixels] [--in <@ref|css>]
   wait [<@ref|css>|<milliseconds>] [--text <t>] [--url <pattern with *>] [--gone] [--timeout <seconds>]
   get <text|html|value|attr|box|count|url|title> [@ref|css] [attribute]
-  check <--text <t> | --url <pattern with *> | @ref|css [--value <text>]> [--gone] [--timeout <seconds>]
+  check <--text <t> | --url <pattern with *> | @ref|css [--value <text>] [--usable] | --fits> [--gone] [--timeout <seconds>]
                                                writes pass or fail into the run
   screenshot [file.png] [--full]
   tabs [list | new <url> | switch <tab> | close [tab]]
@@ -54,7 +54,7 @@ const OPTIONS = {
   "max-actions": { type: "string" }, "max-minutes": { type: "string" },
   interactive: { type: "boolean", short: "i" }, "max-chars": { type: "string" },
   double: { type: "boolean" }, button: { type: "string" }, on: { type: "string" }, in: { type: "string" },
-  text: { type: "string" }, value: { type: "string" }, url: { type: "string" }, gone: { type: "boolean" }, timeout: { type: "string" },
+  text: { type: "string" }, value: { type: "string" }, url: { type: "string" }, gone: { type: "boolean" }, usable: { type: "boolean" }, fits: { type: "boolean" }, timeout: { type: "string" },
   full: { type: "boolean" }, summary: { type: "string" }, local: { type: "boolean" }, out: { type: "string" },
   "no-upload": { type: "boolean" }, wait: { type: "boolean" }, run: { type: "string" }, "api-url": { type: "string" },
 } as const;
@@ -185,9 +185,9 @@ async function run(argv: string[], json: boolean): Promise<number> {
       return call("wait", { ms, target: ms === undefined ? rest[0] : undefined, text: v.text, url: v.url, gone: v.gone === true, timeoutMs: seconds ? seconds * 1000 : undefined });
     }
     case "check": {
-      atMost(1, "check <--text <t> | --url <pattern> | @ref|css [--value <text>]> [--gone]");
+      atMost(1, "check <--text <t> | --url <pattern> | @ref|css [--value <text>] [--usable] | --fits> [--gone]");
       const seconds = positive(v.timeout, "timeout");
-      return call("check", { target: rest[0], text: v.text, url: v.url, value: v.value, gone: v.gone === true, timeoutMs: seconds ? seconds * 1000 : undefined });
+      return call("check", { target: rest[0], text: v.text, url: v.url, value: v.value, gone: v.gone === true, usable: v.usable === true, fits: v.fits === true, timeoutMs: seconds ? seconds * 1000 : undefined });
     }
     case "get":
       need(1, "get <text|html|value|attr|box|count|url|title> [@ref|css] [attribute]");

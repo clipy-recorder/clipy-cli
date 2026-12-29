@@ -38,6 +38,20 @@ const PAGES = {
     #box{position:absolute;width:0;height:0;appearance:none;margin:0;border:0}</style>
     <button id="own" onclick="o.textContent='own pressed'">Reject cookies</button><p><input type="checkbox" id="box"><label for="box">Wrap it</label></p>
     <div id="card"><button id="under" onclick="o.textContent='under pressed'">Under</button></div><p id="o">none</p>`),
+  // A layer for messages over everything, which lets the pointer through; a curtain that goes away; one that stays.
+  "/layers": () => page("Layers", `<h1>Layers</h1><button id="b">Save draft</button><div style="position:fixed;inset:0;pointer-events:none;z-index:9"></div>`, `b.onclick=()=>tell('layers')`),
+  "/buttons": () => page("Buttons", `<h1>Buttons</h1><button>Fine</button><button disabled>Off</button><p style="opacity:.05"><button>Faint</button></p><button style="position:absolute;left:1500px">Far</button>
+    <p style="position:relative"><button>Under</button><i style="position:absolute;inset:0"></i></p><p style="margin-top:3000px"><button>Below</button></p>`),
+  "/sliding": () => page("Sliding", `<h1>Sliding</h1><style>@keyframes s{from{left:0}to{left:600px}}button{position:absolute;width:60px;animation:s .5s linear forwards;animation-play-state:paused}</style><button id="b">Save draft</button>`,
+    `b.onmouseenter=()=>b.style.animationPlayState='running';b.onclick=()=>tell('sliding')`),
+  "/curtain": () => page("Curtain", `<h1>Curtain</h1><button id="b">Save draft</button><div id="c" style="position:fixed;inset:0;background:#fff;z-index:9"></div>`,
+    `b.onclick=()=>tell('curtain');if(!location.search)setTimeout(()=>c.remove(),1200)`),
+  // Neither page scrolls sideways. The first hides part of its words, the second only what is meant to be hidden.
+  "/cut": () => page("Cut", `<style>html,body{overflow-x:clip}</style><h1>Cut</h1><div style="height:2000px"></div><p style="width:3000px">${"Install the plugin and then ".repeat(20)}</p>`),
+  "/kept": () => page("Kept", `<style>html,body{overflow-x:clip}</style><h1>Kept</h1><div style="overflow-x:auto"><p style="width:3000px">${"A wide table ".repeat(40)}</p></div>
+    <p style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis">${"A long title ".repeat(40)}</p><nav style="position:fixed;top:0;left:100vw;width:300px">Closed menu</nav>`),
+  "/phone": () => `<!doctype html><meta name="viewport" content="width=device-width"><title>Phone</title><p id="o"></p>
+    <script>o.textContent=[innerWidth,matchMedia('(pointer: coarse)').matches?'touch':'mouse',/Mobile/.test(navigator.userAgent)?'phone':'computer'].join(' ')</script>`,
   "/shadow": () => page("Shadow", `<h1>Shadow</h1><x-open></x-open><x-closed></x-closed><p id="o"></p>`,
     `const make=(mode)=>class extends HTMLElement{connectedCallback(){const r=this.attachShadow({mode});r.innerHTML='<label>'+mode+' field <input></label> <button>Press '+mode+'</button>';
       r.querySelector('button').onclick=()=>{o.textContent=mode+' pressed with '+r.querySelector('input').value;tell('shadow',mode+':'+r.querySelector('input').value)}}};

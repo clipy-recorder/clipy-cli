@@ -129,6 +129,71 @@ test("it fails, with the step and a picture, when the page is not what it was", 
   assert.equal((await run("slow", "--base-url", site.other)).status, 0);
 });
 
+test("a click goes through a layer that lets the pointer through, waits for a curtain, and never goes through one that stays", async () => {
+  const save = { do: "click", on: { role: "button", name: "Save draft" } };
+  write("layers", [{ do: "open", url: "/layers" }, save]);
+  write("curtain", [{ do: "open", url: "/curtain" }, save]);
+  write("closed", [{ do: "open", url: "/curtain?stays" }, save]);
+  const r = await run("layers", "curtain", "closed");
+  assert.deepEqual(r.json.results.map((one) => one.outcome), ["passed", "passed", "failed"], r.stdout);
+  assert.match(r.json.results[2].error, /covered by div/);
+  assert.deepEqual([site.did("layers").length, site.did("curtain").length], [1, 1]);
+  write("sliding", [{ do: "open", url: "/sliding" }, save]);
+  assert.equal((await run("sliding")).status, 0);
+  assert.equal(site.did("sliding").length, 1, "it waits until the button stands still");
+  // Trying again leaves no trace: one step says it was covered, not one for each try.
+  const steps = (one) => readFileSync(join(one.runDir, "steps.jsonl"), "utf8");
+  assert.doesNotMatch(steps(r.json.results[1]), /"ok":false/);
+  assert.equal(steps(r.json.results[2]).match(/covered by/g).length, 1);
+});
+
+test("a check that a control can be pressed, and that the page fits the screen", async () => {
+  const buttons = { Fine: "", Below: "", Off: "it is disabled", Faint: "it cannot be seen", Far: "past the edge of the screen", Under: "covered by" };
+  for (const name of Object.keys(buttons)) {
+    write(name, [{ do: "open", url: "/buttons" }, { do: "check", on: { role: "button", name } }, { do: "check", on: { role: "button", name }, usable: true }]);
+  }
+  write("wide", [{ do: "open", url: "/buttons" }, { do: "check", fits: true }]);
+  write("narrow", [{ do: "open", url: "/phone" }, { do: "check", fits: true }]);
+  const { json, stdout } = await run(...Object.keys(buttons), "wide", "narrow", "--timeout", "1");
+  assert.deepEqual(json.results.map((one) => one.outcome), ["passed", "passed", "failed", "failed", "failed", "failed", "failed", "passed"], stdout);
+  Object.values(buttons).forEach((why, i) => {
+    // An ordinary check says it is there. This one says why nobody can press it.
+    if (why) assert.match(json.results[i].error, new RegExp(`^step 3, .*can be pressed.*${why}`));
+  });
+  assert.match(json.results[6].error, /fits the width of the screen, but it is \d+ pixels wider/);
+  write("wide", [{ do: "open", url: "/buttons" }, { do: "check", fits: true }], { screen: "mobile" });
+  assert.equal((await run("wide", "--timeout", "1")).status, 1);
+  // A page that may not scroll sideways cuts its words off instead of being wider.
+  write("cut", [{ do: "open", url: "/cut" }, { do: "check", fits: true }]);
+  write("kept", [{ do: "open", url: "/kept" }, { do: "check", fits: true }]);
+  const [cut, kept] = (await run("cut", "kept", "--timeout", "1")).json.results;
+  assert.match(cut.error, /this runs over the edge: "Install the plugin and then/);
+  assert.equal(kept.outcome, "passed", kept.error);
+});
+
+test("a phone's size, from the script or the command, and a report that says what changed", async () => {
+  write("phone", [{ do: "open", url: "/phone" }, { do: "check", text: "390 touch phone" }], { screen: "mobile" });
+  write("laptop", [{ do: "open", url: "/phone" }, { do: "check", text: "1280 mouse computer" }]);
+  const first = await run("phone", "laptop");
+  assert.equal(first.status, 0, first.stdout);
+  assert.equal(first.json.results[0].screen, "mobile");
+  assert.equal(typeof first.json.results[0].steps[1].atMs, "number");
+  const before = join(home, "before.json");
+  const report = join(home, "report.md");
+  writeFileSync(before, first.stdout);
+  write("laptop", [{ do: "open", url: "/phone" }, { do: "check", text: "never" }]);
+  assert.equal((await run("phone", "laptop", "--report", report, "--before", before)).status, 1);
+  const text = readFileSync(report, "utf8");
+  assert.match(text, /### QA: 1 of 2 passed/);
+  assert.match(text, /phone \(mobile size\) \| \*\*PASS\*\* \| worked before too/);
+  assert.match(text, /laptop \| \*\*FAIL\*\* \| \*\*broken: worked before\*\*/);
+  write("laptop", [{ do: "open", url: "/phone" }, { do: "check", text: "768 touch" }]);
+  assert.equal((await run("laptop", "--screen", "tablet")).status, 0);
+  assert.equal((await run("laptop", "--screen", "watch")).status, 2);
+  assert.equal((await run("laptop", "--before", before)).status, 2, "there is no report to put it in");
+  assert.equal((await run("laptop", "--report", report, "--before", report)).status, 2);
+});
+
 test("a step that needs a yes is not done when nobody is there, and nothing in a script can say yes", async () => {
   write("delete", [{ do: "open", url: "/projects" }, { do: "click", on: { role: "button", name: "Open" } }, { do: "click", on: { role: "button", name: "Delete project" } }]);
   write("clickable", [{ do: "open", url: "/projects" }, { do: "click", on: { role: "clickable", name: "Delete everything" } }]);

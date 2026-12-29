@@ -5,8 +5,9 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { readRun, runsRoot, type RunFile } from "../act/run.js";
 import { instanceError } from "../chromeForClipy.js";
+import { readResults, renderQaMarkdown, type QaResults } from "./report.js";
 import { runScript, stopRunning, type QaRunOptions, type ScriptResult } from "./runner.js";
-import { fromRun, parseScript, readySteps, ScriptError, type QaScript, type QaStep } from "./script.js";
+import { fromRun, parseScript, readySteps, screenOf, ScriptError, type QaScript, type QaStep } from "./script.js";
 
 export const QA_USAGE = `clipy qa <command> [--json]
 
@@ -23,6 +24,12 @@ recorded.
       --base-url <url>       the same test on another address, such as staging
       --set <name>=<value>   a value the script asks for (or CLIPY_QA_<NAME>)
       --instance <name>      the Chrome for Clipy to use, with its sign-ins
+      --screen <size>        mobile, tablet or 1440x900: browser scripts at another
+                             size, also as a phone's browser would ask for it.
+                             It is Chrome on this computer, not a real phone
+      --report <file.md>     the result as Markdown, for a pull request
+      --before <file.json>   what --json printed for the old version. The report
+                             then says what this change fixed or broke
       --timeout <seconds>    longest wait for a control or a check (10)
       --mode drive           computer scripts: the real mouse and keyboard
       --unattended           nobody is here to answer questions (always so in CI)
@@ -43,7 +50,7 @@ const OPTIONS = {
   json: { type: "boolean" }, help: { type: "boolean", short: "h" }, dir: { type: "string" }, name: { type: "string" }, check: { type: "string", multiple: true },
   force: { type: "boolean" }, "base-url": { type: "string" }, set: { type: "string", multiple: true }, instance: { type: "string" }, timeout: { type: "string" },
   mode: { type: "string" }, unattended: { type: "boolean" }, local: { type: "boolean" }, out: { type: "string" }, "no-upload": { type: "boolean" },
-  "no-record": { type: "boolean" }, "api-url": { type: "string" },
+  "no-record": { type: "boolean" }, screen: { type: "string" }, report: { type: "string" }, before: { type: "string" }, "api-url": { type: "string" },
 } as const;
 
 const RUN_ID = /^[0-9A-Za-z][0-9A-Za-z-]{5,80}$/u;
@@ -120,6 +127,10 @@ async function run(argv: string[], json: boolean): Promise<number> {
       if (v.out && !v.local) throw new ScriptError("--out goes with --local");
       const bad = v.instance === undefined ? null : instanceError(v.instance);
       if (bad) throw new ScriptError(bad);
+      if (v.screen !== undefined && !screenOf(v.screen)) throw new ScriptError("--screen is mobile, tablet or a size such as 1440x900");
+      if (v.before !== undefined && !v.report) throw new ScriptError("--before goes with --report");
+      const before = v.before === undefined ? undefined : readResults(readFileSync(v.before, "utf8"));
+      if (before === null) throw new ScriptError(`${v.before} does not hold what \`clipy qa run --json\` prints`);
       const seconds = v.timeout === undefined ? 10 : Number(v.timeout);
       if (!(seconds > 0 && seconds <= 60)) throw new ScriptError("--timeout is a number of seconds, up to 60");
       const set = given(v.set ?? []);
@@ -130,8 +141,8 @@ async function run(argv: string[], json: boolean): Promise<number> {
       const ready: Array<{ path: string; script: QaScript; steps: QaStep[] }> = scripts.map(({ path, script }) => ({
         path, script, steps: readySteps(script, { baseUrl: v["base-url"], set, env: process.env }),
       }));
-      return runAll(ready, json, {
-        instance: v.instance, mode: v.mode === "drive" ? "drive" : "background", timeoutMs: seconds * 1000,
+      return runAll(ready, json, { path: v.report, before }, {
+        instance: v.instance, screen: v.screen, mode: v.mode === "drive" ? "drive" : "background", timeoutMs: seconds * 1000,
         record: v["no-record"] !== true, upload: !v["no-upload"] && !v.local && !v["no-record"], local: v.local === true, out: v.out, apiUrl: v["api-url"],
         unattended: v.unattended === true || !["", "0", "false"].includes(process.env.CI ?? ""), notify: (text) => process.stderr.write(`${text}\n`),
       });
@@ -143,7 +154,7 @@ async function run(argv: string[], json: boolean): Promise<number> {
 
 const MARKS = { passed: "pass", failed: "FAIL", needs_person: "NEEDS A PERSON", not_run: "not run" } as const;
 
-async function runAll(ready: Array<{ path: string; script: QaScript; steps: QaStep[] }>, json: boolean, opts: QaRunOptions): Promise<number> {
+async function runAll(ready: Array<{ path: string; script: QaScript; steps: QaStep[] }>, json: boolean, report: { path?: string; before?: QaResults }, opts: QaRunOptions): Promise<number> {
   let stopped = false;
   const onSignal = () => {
     stopped = true;
@@ -176,6 +187,7 @@ async function runAll(ready: Array<{ path: string; script: QaScript; steps: QaSt
   const ok = !stopped && passed === ready.length;
   if (json) process.stdout.write(`${JSON.stringify({ ok, passed, failed, needsPerson: waiting, notRun: ready.length - results.length, results }, null, 2)}\n`);
   else say(`\n${passed} of ${ready.length} passed${failed ? `, ${failed} failed` : ""}${waiting ? `, ${waiting} need${waiting === 1 ? "s" : ""} a person` : ""}.`);
+  if (report.path) writeFileSync(report.path, renderQaMarkdown({ results }, report.before));
   if (stopped) return 130;
   return ok ? 0 : failed ? 1 : 3;
 }

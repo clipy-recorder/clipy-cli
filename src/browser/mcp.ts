@@ -75,7 +75,7 @@ export const TOOLS = [
     name: "browser_check",
     description:
       "Check one thing that has to be true and write pass or fail into the recording: words on the page, the address, an element, or what a field holds. Use it for the result of the task. The person can save the run as a test that checks the same things again.",
-    inputSchema: object({ text: string("Words that have to be on the page."), url: string("Address pattern, * matches anything."), target: TARGET, value: string("With target: what the field has to hold."), gone: { type: "boolean", description: "It must not be there." }, seconds: { type: "number", description: "Longest wait, 5 by default." } }),
+    inputSchema: object({ text: string("Words that have to be on the page."), url: string("Address pattern, * matches anything."), target: TARGET, value: string("With target: what the field has to hold."), gone: { type: "boolean", description: "It must not be there." }, usable: { type: "boolean", description: "With target: a person could press it now. It is in sight, not covered and not disabled." }, fits: { type: "boolean", description: "Alone: the page is no wider than the screen." }, seconds: { type: "number", description: "Longest wait, 5 by default." } }),
     annotations: { readOnlyHint: true },
   },
   {
@@ -126,7 +126,7 @@ function toCommand(name: string, a: Args): [string, Args] {
     case "browser_open": return ["open", { url: a.url, newTab: a.new_tab }];
     case "browser_snapshot": return ["snapshot", { interactive: a.interactive, maxChars: a.max_chars }];
     case "browser_wait": return ["wait", { target: a.target, text: a.text, url: a.url, gone: a.gone, timeoutMs: typeof a.seconds === "number" ? a.seconds * 1000 : undefined }];
-    case "browser_check": return ["check", { target: a.target, text: a.text, url: a.url, value: a.value, gone: a.gone, timeoutMs: typeof a.seconds === "number" ? a.seconds * 1000 : undefined }];
+    case "browser_check": return ["check", { target: a.target, text: a.text, url: a.url, value: a.value, gone: a.gone, usable: a.usable, fits: a.fits, timeoutMs: typeof a.seconds === "number" ? a.seconds * 1000 : undefined }];
     case "browser_get": return ["get", { what: a.what, target: a.target, name: a.name, maxChars: a.max_chars }];
     case "browser_screenshot": return ["screenshot", { full: a.full }];
     case "browser_tabs": return ["tabs", { action: a.action, tab: a.tab }];

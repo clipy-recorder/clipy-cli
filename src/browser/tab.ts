@@ -8,6 +8,7 @@
  * touched is decided in session.ts, before any of the methods that act.
  */
 
+import { CUT_WORDS } from "./cutWords.js";
 import type { CdpConnection, CdpEvent } from "../cdpClient.js";
 import {
   ACTIVE, CHANGES, CONTROL_OF, DEFAULT_BUTTON, DESCRIBE, FIELD_VALUE, FOCUS_AND_SELECT, HAND_ELEMENTS, OPTIONS, QUERY_ALL, READ,
@@ -24,6 +25,9 @@ type Json = Record<string, unknown>;
 
 /** A failure the agent can do something about. `code` is stable. */
 export class BrowserError extends Error {
+  /** The page was not ready for it: nothing was done and nobody was asked, so it can be tried again. */
+  notYet = false;
+
   constructor(readonly code: string, message: string) {
     super(message);
   }
@@ -89,7 +93,13 @@ interface DomNode {
 /** The role QA scripts give a plain element that acts on a click. */
 export const CLICKABLE = "clickable";
 const WORLD = "clipy-browser";
-const VIEWPORT = { width: 1280, height: 720 };
+/** How big the page is, and whether it believes it is on a phone or tablet. */
+export interface Screen {
+  width: number;
+  height: number;
+  mobile?: boolean;
+}
+const VIEWPORT: Screen = { width: 1280, height: 720 };
 /** The least a command waits after it, so what it sets off has started. */
 const LEAD_MS = 80;
 /** This long without a change, and the page has settled. */
@@ -131,14 +141,15 @@ export class Tab {
     readonly id: string,
     readonly targetId: string,
     readonly sessionId: string,
+    private readonly screen: Screen,
   ) {
     this.mainFrame = targetId;
     this.off = conn.onEvent((event) => this.onEvent(event));
   }
 
-  static async attach(conn: CdpConnection, id: string, targetId: string): Promise<Tab> {
+  static async attach(conn: CdpConnection, id: string, targetId: string, screen: Screen = VIEWPORT): Promise<Tab> {
     const { sessionId } = await conn.send<{ sessionId: string }>("Target.attachToTarget", { targetId, flatten: true });
-    const tab = new Tab(conn, id, targetId, sessionId);
+    const tab = new Tab(conn, id, targetId, sessionId, screen);
     try {
       await tab.prepare(sessionId, true);
     } catch (error) {
@@ -153,8 +164,34 @@ export class Tab {
   async fitWindow(fit: boolean): Promise<void> {
     await (fit
       ? this.conn.send("Emulation.clearDeviceMetricsOverride", {}, this.sessionId, 5_000)
-      : this.conn.send("Emulation.setDeviceMetricsOverride", { ...VIEWPORT, deviceScaleFactor: 0, mobile: false }, this.sessionId, 5_000)
+      : this.conn.send(
+          "Emulation.setDeviceMetricsOverride",
+          // Twice the points on a phone, or its small picture cannot be read in the video.
+          { width: this.screen.width, height: this.screen.height, deviceScaleFactor: this.screen.mobile ? 2 : 0, mobile: this.screen.mobile === true },
+          this.sessionId,
+          5_000,
+        )
     ).catch(() => {});
+  }
+
+  /**
+   * Tells the site it is on a phone, the way a phone does: touch, no hover and
+   * a phone's user agent. It is still Chrome on this computer, not a device.
+   */
+  private async actMobile(): Promise<void> {
+    const { product } = await this.conn.send<{ product: string }>("Browser.getVersion", {}, undefined, 5_000);
+    const major = /\/(\d+)/u.exec(product)?.[1] ?? "120";
+    const brands = [{ brand: "Chromium", version: major }, { brand: "Google Chrome", version: major }];
+    await this.conn.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 }, this.sessionId, 5_000);
+    await this.conn.send(
+      "Emulation.setUserAgentOverride",
+      {
+        userAgent: `Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0${this.screen.width < 600 ? " Mobile" : ""} Safari/537.36`,
+        userAgentMetadata: { brands, platform: "Android", platformVersion: "14.0.0", architecture: "", model: "", mobile: this.screen.width < 600 },
+      },
+      this.sessionId,
+      5_000,
+    );
   }
 
   private async prepare(sessionId: string, top: boolean): Promise<void> {
@@ -171,6 +208,7 @@ export class Tab {
     await send("Overlay.enable").catch(() => {});
     // Only to know when data an action asked for has come. Nothing of it is kept.
     await send("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0 }).catch(() => {});
+    if (this.screen.mobile) await this.actMobile();
     await this.fitWindow(false);
   }
 
@@ -703,7 +741,9 @@ export class Tab {
       const { cssVisualViewport: view } = await this.conn.send<{ cssVisualViewport: { pageX: number; pageY: number } }>("Page.getLayoutMetrics", {}, sessionId, 5_000);
       return await this.conn.send<{ backendNodeId: number; frameId?: string }>(
         "DOM.getNodeForLocation",
-        { x: Math.round(x + view.pageX), y: Math.round(y + view.pageY), includeUserAgentShadowDOM: false, ignorePointerEventsNone: true },
+        // `false` leaves out what lets the pointer through, as a real click does.
+        // Most sites keep such a layer over the whole page for their messages.
+        { x: Math.round(x + view.pageX), y: Math.round(y + view.pageY), includeUserAgentShadowDOM: false, ignorePointerEventsNone: false },
         sessionId,
         5_000,
       );
@@ -779,6 +819,41 @@ export class Tab {
       return { x: x + offset.x, y: y + offset.y, width, height };
     }
     throw new BrowserError("covered", `not clicked: ${why || "it cannot be reached"}`);
+  }
+
+  /** Why a person could not press it, or "" when they could. Scrolls to it, as they would. */
+  async outOfReach(found: Found): Promise<string> {
+    try {
+      const point = await this.clickPoint(found);
+      const { cssVisualViewport: seen } = await this.conn.send<{ cssVisualViewport: { pageX: number } }>("Page.getLayoutMetrics", {}, this.sessionId, 5_000);
+      if (point.x + seen.pageX > (await this.widths()).screen) return "it is past the edge of the screen";
+    } catch (error) {
+      if (error instanceof BrowserError) return error.message.replace(/^not clicked: /u, "");
+      throw error;
+    }
+    if (await this.call<boolean>(found, "function() { return this.matches(':disabled, [aria-disabled=\"true\"]'); }")) return "it is disabled";
+    const seeThrough = await this.call<boolean>(found, "function() { let o = 1; for (let e = this; e; e = e.parentElement || (e.getRootNode && e.getRootNode().host)) o *= Number(getComputedStyle(e).opacity); return o < 0.1; }");
+    return seeThrough ? "it cannot be seen" : "";
+  }
+
+  /** By how many pixels the page is wider than the screen. */
+  async tooWide(): Promise<number> {
+    const { page, screen } = await this.widths();
+    return Math.max(0, page - screen);
+  }
+
+  /** Text that runs over the edge of a page that does not scroll sideways. */
+  async cutOff(): Promise<string[]> {
+    const { screen } = await this.widths();
+    const [frame] = await this.frames();
+    return this.inFrame<string[]>(frame, `function() { return (${CUT_WORDS})(${screen}); }`);
+  }
+
+  /** A phone zooms out until a wide page is all in sight, so its own size is what counts there. */
+  private async widths(): Promise<{ page: number; screen: number }> {
+    const [frame] = await this.frames();
+    const { page, view } = await this.inFrame<{ page: number; view: number }>(frame, "function() { const e = document.documentElement; return { page: Math.max(e.scrollWidth, e.clientWidth), view: e.clientWidth }; }");
+    return { page, screen: this.screen.mobile ? Math.min(view, this.screen.width) : view };
   }
 
   /**

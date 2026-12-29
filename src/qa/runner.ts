@@ -7,13 +7,13 @@
 
 import { join } from "node:path";
 import { makeAsker, type Asker } from "../act/confirm.js";
-import { publishRun, type PublishResult } from "../act/run.js";
+import { publishRun, type PublishResult, type Run } from "../act/run.js";
 import { BrowserError, BrowserSession, type Reply } from "../browser/session.js";
 import { askOnScreen } from "../browser/confirm.js";
 import { publishById } from "../browser/publish.js";
 import type { ActOutcome, ActRequest } from "../computer/session.js";
 import { startSession } from "../computer/start.js";
-import { describeQaStep, type QaScript, type QaStep } from "./script.js";
+import { describeQaStep, screenOf, type QaScript, type QaStep } from "./script.js";
 
 export type Outcome = "passed" | "failed" | "needs_person" | "not_run";
 
@@ -22,6 +22,8 @@ export interface StepResult {
   step: string;
   outcome: Outcome;
   ms: number;
+  /** When it was done, on the video's clock. */
+  atMs?: number;
   error?: string;
 }
 
@@ -30,6 +32,8 @@ export interface ScriptResult {
   title: string;
   outcome: Exclude<Outcome, "not_run">;
   steps: StepResult[];
+  /** The page size it ran at, when the script or the command named one. */
+  screen?: string;
   durationMs: number;
   /** The first thing that went wrong. */
   error?: string;
@@ -44,6 +48,8 @@ export interface ScriptResult {
 export interface QaRunOptions {
   instance?: string;
   mode: "background" | "drive";
+  /** The page size, instead of the one in the script. */
+  screen?: string;
   /** How long to wait for a control or a check. */
   timeoutMs: number;
   record: boolean;
@@ -77,13 +83,14 @@ export function stopRunning(): boolean {
 
 export async function runScript(script: QaScript, steps: QaStep[], opts: QaRunOptions): Promise<ScriptResult> {
   const from = Date.now();
+  const screen = script.kind === "browser" ? opts.screen ?? script.screen : undefined;
   const result: ScriptResult = {
-    name: script.name, title: script.title, outcome: "passed", durationMs: 0,
+    name: script.name, title: script.title, outcome: "passed", durationMs: 0, ...(screen ? { screen } : {}),
     steps: steps.map((s, i) => ({ n: i + 1, step: describeQaStep(s), outcome: "not_run", ms: 0 })),
   };
   let stopped = false;
   /** Runs the steps in order up to the first one that fails. Returns the line for the recording. */
-  const each = async (perform: (step: QaStep) => Promise<void>): Promise<string> => {
+  const each: Each = async (run, perform) => {
     for (const [i, step] of steps.entries()) {
       const at = Date.now();
       const line = result.steps[i];
@@ -98,6 +105,7 @@ export async function runScript(script: QaScript, steps: QaStep[], opts: QaRunOp
         result.error = `step ${line.n}, ${line.step}: ${line.error}`;
       }
       line.ms = Date.now() - at;
+      line.atMs = run.steps.at(-1)?.tMs;
       opts.onStep?.(line, steps.length);
       if (line.outcome !== "passed") break;
     }
@@ -125,12 +133,13 @@ export async function runScript(script: QaScript, steps: QaStep[], opts: QaRunOp
   return result;
 }
 
-type Each = (perform: (step: QaStep) => Promise<void>) => Promise<string>;
+type Each = (run: Run, perform: (step: QaStep) => Promise<void>) => Promise<string>;
 
 async function inBrowser(script: QaScript, opts: QaRunOptions, result: ScriptResult, each: Each, saved: (p: PublishResult) => void, onStop: () => void): Promise<void> {
   const session = await BrowserSession.open({
     instance: opts.instance, task: `QA script: ${script.title}`, title: `QA: ${script.title}`, agent: `The QA script "${script.name}"`,
     record: opts.record, maxActions: 200, maxMs: 30 * 60_000, closeTabs: true, notify: opts.notify,
+    screen: (result.screen && screenOf(result.screen)) || undefined,
     ask: opts.unattended ? async () => "no_one_to_ask" : askOnScreen,
   });
   result.runDir = session.run.dir;
@@ -138,7 +147,7 @@ async function inBrowser(script: QaScript, opts: QaRunOptions, result: ScriptRes
     onStop();
     void session.shutdown();
   };
-  const summary = await each((step) => browserStep(session, step, opts));
+  const summary = await each(session.run, (step) => browserStep(session, step, opts));
   if (session.isEnded) {
     result.recordingNote = "the run was stopped, so nothing was uploaded";
     return;
@@ -153,10 +162,24 @@ async function inBrowser(script: QaScript, opts: QaRunOptions, result: ScriptRes
   else if (opts.upload || opts.local) saved(await publishById(session.run.id, { local: opts.local, out: opts.out, apiUrl: opts.apiUrl, description: summary }));
 }
 
+/** A page moves while it loads: a menu fades in, a card changes under the pointer. A person waits a moment, and so does this. */
 async function browserStep(session: BrowserSession, step: QaStep, opts: QaRunOptions): Promise<void> {
+  const until = Date.now() + opts.timeoutMs;
+  for (;;) {
+    const trying = Date.now() < until;
+    try {
+      return await tryStep(session, step, opts, trying);
+    } catch (error) {
+      if (!trying || !(error instanceof BrowserError && error.notYet)) throw error;
+    }
+    await sleep(300);
+  }
+}
+
+async function tryStep(session: BrowserSession, step: QaStep, opts: QaRunOptions, trying: boolean): Promise<void> {
   const run = async (command: string, args: Reply = {}): Promise<Reply> => {
     try {
-      return await session.execute(command, args);
+      return await session.execute(command, { ...args, trying });
     } catch (error) {
       const code = error instanceof BrowserError ? error.code : "";
       if (code === "declined") throw new StepFailed(SAID_NO, "needs_person");
@@ -179,7 +202,7 @@ async function browserStep(session: BrowserSession, step: QaStep, opts: QaRunOpt
     case "scroll": await run("scroll", { target, direction: step.direction, amount: step.amount }); return;
     case "signin": await run("signin", { ifNeeded: true, unattended: opts.unattended }); return;
     case "check":
-      await run("check", { text: step.text, url: step.url, on: step.on, value: step.value, gone: step.gone, timeoutMs: opts.timeoutMs });
+      await run("check", { text: step.text, url: step.url, on: step.on, value: step.value, gone: step.gone, usable: step.usable, fits: step.fits, timeoutMs: opts.timeoutMs });
       return;
     case "dialog": {
       // The page may need a moment to ask.
@@ -220,7 +243,7 @@ async function onComputer(script: QaScript, opts: QaRunOptions, result: ScriptRe
       if (answer === "no_one_to_ask") throw new StepFailed(NOBODY, "needs_person");
       throw new StepFailed(outcome.text);
     };
-    const summary = await each(async (step) => {
+    const summary = await each(session.run, async (step) => {
       if (step.do === "open") return act({ do: "open", what: step.what! });
       if (step.do === "check") {
         const { ok, text } = await session.check({ window: step.window, text: step.text, on: step.on, value: step.value, gone: step.gone, timeoutMs: opts.timeoutMs });

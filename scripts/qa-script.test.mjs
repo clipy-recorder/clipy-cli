@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { Run } from "../dist/act/run.js";
-import { byName, describeQaStep, fromRun, nameMatches, parseScript, readySteps, ScriptError, slug } from "../dist/qa/script.js";
+import { changeWords, readResults, renderQaMarkdown } from "../dist/qa/report.js";
+import { byName, describeQaStep, fromRun, nameMatches, parseScript, readySteps, screenOf, ScriptError, slug } from "../dist/qa/script.js";
 
 const root = mkdtempSync(join(tmpdir(), "clipy-qa-script-"));
 test.after(() => rmSync(root, { recursive: true, force: true }));
@@ -135,4 +136,37 @@ test("names, and a report without typed text", () => {
     { do: "press", key: "s" }, { do: "open", url: "https://a.test/x?key=secret-3" },
   ].map(describeQaStep).join("\n");
   assert.doesNotMatch(told, /secret|Press s/);
+});
+
+test("the page size is a name or a size, for browser scripts", () => {
+  assert.deepEqual(screenOf("mobile"), { width: 390, height: 844, mobile: true });
+  assert.deepEqual(screenOf("1440x900"), { width: 1440, height: 900 });
+  for (const wrong of ["", "phone", "constructor", "10x10", "390x"]) assert.equal(screenOf(wrong), null, wrong);
+  const script = (kind, screen) => JSON.stringify({ clipyQa: 1, name: "a", kind, screen, steps: [kind === "browser" ? { do: "open", url: "https://a.test" } : { do: "open", what: "Notes" }] });
+  assert.equal(parseScript(script("browser", "mobile"), "a").screen, "mobile");
+  assert.throws(() => parseScript(script("browser", 390), "a"), /"screen" is/);
+  assert.throws(() => parseScript(script("computer", "mobile"), "a"), /"screen" is/);
+});
+
+test("the report for a pull request says what the change did, and cannot be talked into anything", () => {
+  const result = (outcome, more = {}) => ({
+    name: "save", title: "Save | a <b>note</b>", outcome, durationMs: 1,
+    steps: [{ n: 1, step: "Open https://a.test", outcome: "passed", ms: 1, atMs: 0 }, { n: 2, step: 'Check "Saved" is shown', outcome, ms: 1, atMs: 4200 }], ...more,
+  });
+  const words = (now, before) => changeWords(result(now), before && result(before));
+  assert.equal(words("passed", "failed"), "**fixed: failed before**");
+  assert.equal(words("failed", "passed"), "**broken: worked before**");
+  assert.equal(words("passed", "passed"), "worked before too");
+  assert.equal(words("failed", "failed"), "failed before too");
+  assert.equal(words("passed", "needs_person"), "cannot be compared");
+  assert.equal(words("passed"), "not run before");
+
+  const failed = result("failed", { error: "step 2: no\n| x", watchUrl: "https://clipy.test/video/a" });
+  const text = renderQaMarkdown({ results: [failed] }, { results: [result("passed")] });
+  assert.match(text, /\[Watch it fail\]\(https:\/\/clipy\.test\/video\/a\?t=4\.2\)/);
+  assert.match(text, /Save \\\| a &lt;b&gt;note/);
+  assert.match(renderQaMarkdown({ results: [result("passed", { steps: [{ n: 1, step: "Open https://a.test", outcome: "passed", ms: 1 }] })] }), /checks nothing/);
+  // The same test at another size is another test.
+  assert.match(renderQaMarkdown({ results: [result("passed", { screen: "mobile" })] }, { results: [result("failed")] }), /not run before/);
+  for (const wrong of ["", "null", "{}", '{"results":[{}]}', '{"results":[{"name":"a","outcome":"constructor","steps":[]}]}']) assert.equal(readResults(wrong), null, wrong);
 });
