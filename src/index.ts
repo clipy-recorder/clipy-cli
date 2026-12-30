@@ -467,8 +467,10 @@ async function api(
   path: string,
   accept = "application/json",
   deadlineSignal?: AbortSignal,
+  anonymous = false,
 ): Promise<Response> {
-  const key = requireKey(ctx);
+  // `anonymous` lets an endpoint that serves public data be read without a key.
+  const key = anonymous ? ctx.apiKey : requireKey(ctx);
   const controller = new AbortController();
   const abortForDeadline = () => controller.abort();
   if (deadlineSignal?.aborted) controller.abort();
@@ -477,7 +479,7 @@ async function api(
   try {
     const response = await fetch(`${ctx.apiUrl}${path}`, {
       headers: {
-        Authorization: `Bearer ${key}`,
+        ...(key ? { Authorization: `Bearer ${key}` } : {}),
         Accept: accept,
         "User-Agent": `clipy-cli/${VERSION}`,
       },
@@ -1593,6 +1595,7 @@ async function cmdContext(ctx: Ctx, id: string): Promise<void> {
       `/api/agent-context/${pid}`,
       "text/markdown, text/plain, application/json",
       signal,
+      true,
     ),
     {
       timeoutMs: 60_000,
@@ -1613,9 +1616,13 @@ async function cmdContext(ctx: Ctx, id: string): Promise<void> {
     } catch {
       // not json
     }
+    if (!ctx.apiKey) {
+      msg += `. If this recording is not public, run ${c.bold("clipy login")} or set CLIPY_API_KEY.`;
+    }
     die(msg);
   }
   process.stdout.write(text.endsWith("\n") ? text : `${text}\n`);
+  if (!ctx.apiKey) return;
   try {
     await ingestPostJson(ctx, `/api/v1/recordings/${pid}/agent-activity`, {
       kind: "read",
