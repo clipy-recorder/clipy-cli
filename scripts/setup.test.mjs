@@ -10,7 +10,15 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -53,7 +61,10 @@ test("detects the host agent from its own env var", () => {
 test("refuses to guess when two agents' signals are both present", () => {
   // Nested runs are real (an agent shelling out to another agent's CLI), and
   // guessing there installs into the wrong home directory.
-  assert.equal(detectSetupTarget({ CLAUDECODE: "1", CODEX_HOME: "/x/.codex" }), undefined);
+  assert.equal(
+    detectSetupTarget({ CLAUDECODE: "1", CODEX_HOME: "/x/.codex" }),
+    undefined,
+  );
   assert.equal(detectSetupTarget({}), undefined);
 });
 
@@ -65,17 +76,35 @@ test("isSetupTarget accepts every published target and nothing else", () => {
 
 test("skill paths cover every supported agent", () => {
   const env = makeEnv();
-  assert.equal(skillPathFor("claude", env), join(env.home, ".claude/skills/clipy/SKILL.md"));
-  assert.equal(skillPathFor("cursor", env), join(env.home, ".cursor/skills/clipy/SKILL.md"));
-  assert.equal(skillPathFor("windsurf", env), join(env.home, ".codeium/windsurf/skills/clipy/SKILL.md"));
-  assert.equal(skillPathFor("opencode", env), join(env.home, ".config/opencode/skills/clipy/SKILL.md"));
+  assert.equal(
+    skillPathFor("claude", env),
+    join(env.home, ".claude/skills/clipy/SKILL.md"),
+  );
+  assert.equal(
+    skillPathFor("cursor", env),
+    join(env.home, ".cursor/skills/clipy/SKILL.md"),
+  );
+  assert.equal(
+    skillPathFor("windsurf", env),
+    join(env.home, ".codeium/windsurf/skills/clipy/SKILL.md"),
+  );
+  assert.equal(
+    skillPathFor("opencode", env),
+    join(env.home, ".config/opencode/skills/clipy/SKILL.md"),
+  );
   env.env = { XDG_CONFIG_HOME: join(env.home, "xdg") };
-  assert.equal(skillPathFor("opencode", env), join(env.home, "xdg/opencode/skills/clipy/SKILL.md"));
+  assert.equal(
+    skillPathFor("opencode", env),
+    join(env.home, "xdg/opencode/skills/clipy/SKILL.md"),
+  );
 });
 
 test("codex honours CODEX_HOME", () => {
   const env = makeEnv({ env: { CODEX_HOME: "/custom/codex" } });
-  assert.equal(skillPathFor("codex", env), "/custom/codex/skills/clipy/SKILL.md");
+  assert.equal(
+    skillPathFor("codex", env),
+    join("/custom/codex", "skills", "clipy", "SKILL.md"),
+  );
 });
 
 // --- config-file agents -----------------------------------------------------
@@ -87,19 +116,34 @@ test("cursor: creates the config when none exists", async () => {
   assert.equal(result.changed, true);
   assert.equal(result.alreadyPresent, false);
   const config = JSON.parse(readFileSync(result.path, "utf8"));
-  assert.deepEqual(config.mcpServers.clipy, { command: "npx", args: ["-y", "@clipy/mcp@latest"] });
-  assert.equal(statSync(result.path).mode & 0o777, 0o600);
+  assert.deepEqual(config.mcpServers.clipy, {
+    command: "npx",
+    args: ["-y", "@clipy/mcp@latest"],
+  });
+  if (process.platform !== "win32") {
+    assert.equal(statSync(result.path).mode & 0o777, 0o600);
+  }
 });
 
 test("cursor: merges alongside other servers instead of replacing them", async () => {
   const env = makeEnv();
   const path = join(env.home, ".cursor", "mcp.json");
   mkdirSync(join(env.home, ".cursor"), { recursive: true });
-  writeFileSync(path, JSON.stringify({ mcpServers: { linear: { command: "linear-mcp" } }, other: 1 }));
+  writeFileSync(
+    path,
+    JSON.stringify({
+      mcpServers: { linear: { command: "linear-mcp" } },
+      other: 1,
+    }),
+  );
 
   await registerMcpServer("cursor", env);
   const config = JSON.parse(readFileSync(path, "utf8"));
-  assert.deepEqual(config.mcpServers.linear, { command: "linear-mcp" }, "unrelated server must survive");
+  assert.deepEqual(
+    config.mcpServers.linear,
+    { command: "linear-mcp" },
+    "unrelated server must survive",
+  );
   assert.equal(config.other, 1, "unrelated top-level keys must survive");
   assert.ok(config.mcpServers.clipy);
 });
@@ -117,7 +161,14 @@ test("an outdated clipy entry is updated in place", async () => {
   const env = makeEnv();
   const path = join(env.home, ".cursor", "mcp.json");
   mkdirSync(join(env.home, ".cursor"), { recursive: true });
-  writeFileSync(path, JSON.stringify({ mcpServers: { clipy: { command: "npx", args: ["-y", "@clipy/mcp@0.1.0"] } } }));
+  writeFileSync(
+    path,
+    JSON.stringify({
+      mcpServers: {
+        clipy: { command: "npx", args: ["-y", "@clipy/mcp@0.1.0"] },
+      },
+    }),
+  );
 
   const result = await registerMcpServer("cursor", env);
   assert.equal(result.changed, true);
@@ -158,13 +209,18 @@ test("an unparseable config is left untouched and reported as manual", async () 
   const dir = join(env.home, ".config", "opencode");
   mkdirSync(dir, { recursive: true });
   const path = join(dir, "opencode.jsonc");
-  const original = '{\n  // a comment JSON.parse cannot read\n  "theme": "dark"\n}';
+  const original =
+    '{\n  // a comment JSON.parse cannot read\n  "theme": "dark"\n}';
   writeFileSync(path, original);
 
   const result = await registerMcpServer("opencode", env);
   assert.equal(result.method, "manual");
   assert.equal(result.changed, false);
-  assert.equal(readFileSync(path, "utf8"), original, "must not clobber a config it cannot parse");
+  assert.equal(
+    readFileSync(path, "utf8"),
+    original,
+    "must not clobber a config it cannot parse",
+  );
   assert.match(result.snippet, /"type": "local"/);
   assert.match(result.reason, /not plain JSON/);
 });
@@ -185,6 +241,10 @@ test("a non-object MCP root is left untouched and reported as manual", async () 
 });
 
 test("a symlinked MCP config is refused without touching its target", async () => {
+  if (process.platform === "win32") {
+    console.log("SKIP: symlink test requires Windows symlink permissions");
+    return;
+  }
   const env = makeEnv();
   const dir = join(env.home, ".cursor");
   const path = join(dir, "mcp.json");
@@ -213,7 +273,10 @@ test("claude/codex register through the agent's own mcp add", async () => {
   const claude = await registerMcpServer("claude", env);
   assert.equal(claude.method, "agent-cli");
   assert.equal(claude.changed, true);
-  assert.equal(calls[0], "claude mcp add --scope user clipy -- npx -y @clipy/mcp@latest");
+  assert.equal(
+    calls[0],
+    "claude mcp add --scope user clipy -- npx -y @clipy/mcp@latest",
+  );
 
   await registerMcpServer("codex", env);
   assert.equal(calls[1], "codex mcp add clipy -- npx -y @clipy/mcp@latest");
@@ -221,11 +284,19 @@ test("claude/codex register through the agent's own mcp add", async () => {
 
 test("a missing agent binary falls back to manual with the exact command", async () => {
   const env = makeEnv({
-    run: async () => ({ code: -1, stdout: "", stderr: "", spawnError: "spawn claude ENOENT" }),
+    run: async () => ({
+      code: -1,
+      stdout: "",
+      stderr: "",
+      spawnError: "spawn claude ENOENT",
+    }),
   });
   const result = await registerMcpServer("claude", env);
   assert.equal(result.method, "manual");
-  assert.equal(result.command, "claude mcp add --scope user clipy -- npx -y @clipy/mcp@latest");
+  assert.equal(
+    result.command,
+    "claude mcp add --scope user clipy -- npx -y @clipy/mcp@latest",
+  );
   assert.match(result.reason, /not on PATH/);
 });
 
@@ -234,10 +305,16 @@ test("'already exists' is accepted only after verifying the official command", a
   const env = makeEnv({
     run: async (command, args) => {
       calls.push([command, ...args].join(" "));
-      if (args[1] === "add") return { code: 1, stdout: "", stderr: "MCP server clipy already exists in user config" };
+      if (args[1] === "add")
+        return {
+          code: 1,
+          stdout: "",
+          stderr: "MCP server clipy already exists in user config",
+        };
       return {
         code: 0,
-        stdout: "clipy\n  Scope: User config (available in all your projects)\n  Type: stdio\n  Command: npx\n  Args: -y @clipy/mcp@latest",
+        stdout:
+          "clipy\n  Scope: User config (available in all your projects)\n  Type: stdio\n  Command: npx\n  Args: -y @clipy/mcp@latest",
         stderr: "",
       };
     },
@@ -254,7 +331,11 @@ test("a conflicting existing agent-CLI entry is reported as manual", async () =>
     run: async (_command, args) =>
       args[1] === "add"
         ? { code: 1, stdout: "", stderr: "MCP server clipy already exists" }
-        : { code: 0, stdout: "clipy\n  Command: node\n  Args: unexpected.js", stderr: "" },
+        : {
+            code: 0,
+            stdout: "clipy\n  Command: node\n  Args: unexpected.js",
+            stderr: "",
+          },
   });
   const result = await registerMcpServer("claude", env);
   assert.equal(result.method, "manual");
@@ -270,12 +351,21 @@ test("an existing Codex entry is verified as global stdio JSON", async () => {
   const env = makeEnv({
     run: async (command, args) => {
       calls.push([command, ...args].join(" "));
-      if (args[1] === "add") return { code: 1, stdout: "", stderr: "MCP server clipy already exists" };
+      if (args[1] === "add")
+        return {
+          code: 1,
+          stdout: "",
+          stderr: "MCP server clipy already exists",
+        };
       return {
         code: 0,
         stdout: JSON.stringify({
           name: "clipy",
-          transport: { type: "stdio", command: "npx", args: ["-y", "@clipy/mcp@latest"] },
+          transport: {
+            type: "stdio",
+            command: "npx",
+            args: ["-y", "@clipy/mcp@latest"],
+          },
         }),
         stderr: "",
       };
@@ -292,16 +382,21 @@ test("an existing Codex entry is verified as global stdio JSON", async () => {
 function runCli(args, env = {}, prepare) {
   const home = mkdtempSync(join(tmpdir(), "clipy-setup-command-"));
   prepare?.(home);
-  const result = spawnSync(process.execPath, [join(process.cwd(), "dist", "index.js"), ...args], {
-    cwd: process.cwd(),
-    encoding: "utf8",
-    env: {
-      HOME: home,
-      PATH: process.env.PATH,
-      XDG_CONFIG_HOME: join(home, ".config"),
-      ...env,
+  const result = spawnSync(
+    process.execPath,
+    [join(process.cwd(), "dist", "index.js"), ...args],
+    {
+      cwd: process.cwd(),
+      encoding: "utf8",
+      env: {
+        HOME: home,
+        USERPROFILE: home,
+        PATH: process.env.PATH,
+        XDG_CONFIG_HOME: join(home, ".config"),
+        ...env,
+      },
     },
-  });
+  );
   return { ...result, home };
 }
 
@@ -310,13 +405,19 @@ test("setup --json returns a stable error object for an invalid target", () => {
   assert.equal(result.status, 2);
   assert.equal(result.stderr, "");
   const body = JSON.parse(result.stdout);
-  assert.deepEqual(Object.keys(body).sort(), ["code", "error", "ok", "partial", "remediation"].sort());
+  assert.deepEqual(
+    Object.keys(body).sort(),
+    ["code", "error", "ok", "partial", "remediation"].sort(),
+  );
   assert.equal(body.ok, false);
   assert.equal(body.code, "invalid_target");
 });
 
 test("setup --json returns a stable error object when target detection is ambiguous", () => {
-  const result = runCli(["setup", "--json"], { CLAUDECODE: "1", CODEX_HOME: "/tmp/codex" });
+  const result = runCli(["setup", "--json"], {
+    CLAUDECODE: "1",
+    CODEX_HOME: "/tmp/codex",
+  });
   assert.equal(result.status, 2);
   assert.equal(result.stderr, "");
   const body = JSON.parse(result.stdout);
@@ -332,11 +433,16 @@ test("setup --json requires authentication before writing agent state", () => {
   assert.equal(body.ok, false);
   assert.equal(body.code, "authentication_required");
   assert.equal(existsSync(join(result.home, ".cursor", "mcp.json")), false);
-  assert.equal(existsSync(join(result.home, ".cursor", "skills", "clipy", "SKILL.md")), false);
+  assert.equal(
+    existsSync(join(result.home, ".cursor", "skills", "clipy", "SKILL.md")),
+    false,
+  );
 });
 
 test("authenticated setup --json reports one complete truthful result", () => {
-  const result = runCli(["setup", "cursor", "--json"], { CLIPY_API_KEY: "clipy_sk_live_test" });
+  const result = runCli(["setup", "cursor", "--json"], {
+    CLIPY_API_KEY: "clipy_sk_live_test",
+  });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stderr, "");
   const body = JSON.parse(result.stdout);
@@ -362,11 +468,16 @@ test("setup --with-browser only provisions Chrome for Clipy, and a browser failu
   assert.equal(body.browser.ok, false);
   assert.equal(body.browser.chrome.running, false);
   assert.equal(typeof body.browser.chrome.error, "string");
-  assert.doesNotMatch(result.stdout, /open-browser-use|allowed_origins|manifests/);
+  assert.doesNotMatch(
+    result.stdout,
+    /open-browser-use|allowed_origins|manifests/,
+  );
 });
 
 test("setup without --with-browser reports no browser key", () => {
-  const result = runCli(["setup", "cursor", "--json"], { CLIPY_API_KEY: "clipy_sk_live_test" });
+  const result = runCli(["setup", "cursor", "--json"], {
+    CLIPY_API_KEY: "clipy_sk_live_test",
+  });
   assert.equal(result.status, 0, result.stderr);
   assert.equal("browser" in JSON.parse(result.stdout), false);
 });
@@ -389,20 +500,43 @@ test("setup --json reports manual MCP work as incomplete without installing the 
   assert.equal(body.code, "mcp_registration_incomplete");
   assert.equal(body.partial.mcp.method, "manual");
   assert.equal(body.partial.skill.installed, false);
-  assert.equal(readFileSync(join(result.home, ".cursor", "mcp.json"), "utf8"), original);
-  assert.equal(existsSync(join(result.home, ".cursor", "skills", "clipy", "SKILL.md")), false);
+  assert.equal(
+    readFileSync(join(result.home, ".cursor", "mcp.json"), "utf8"),
+    original,
+  );
+  assert.equal(
+    existsSync(join(result.home, ".cursor", "skills", "clipy", "SKILL.md")),
+    false,
+  );
 });
 
 test("the skill-only agents command supports Windsurf and OpenCode", () => {
   const windsurf = runCli(["agents", "install", "windsurf", "--json"]);
   assert.equal(windsurf.status, 0, windsurf.stderr);
   assert.equal(JSON.parse(windsurf.stdout).target, "windsurf");
-  assert.equal(existsSync(join(windsurf.home, ".codeium", "windsurf", "skills", "clipy", "SKILL.md")), true);
+  assert.equal(
+    existsSync(
+      join(
+        windsurf.home,
+        ".codeium",
+        "windsurf",
+        "skills",
+        "clipy",
+        "SKILL.md",
+      ),
+    ),
+    true,
+  );
 
   const opencode = runCli(["agents", "install", "opencode", "--json"]);
   assert.equal(opencode.status, 0, opencode.stderr);
   assert.equal(JSON.parse(opencode.stdout).target, "opencode");
-  assert.equal(existsSync(join(opencode.home, ".config", "opencode", "skills", "clipy", "SKILL.md")), true);
+  assert.equal(
+    existsSync(
+      join(opencode.home, ".config", "opencode", "skills", "clipy", "SKILL.md"),
+    ),
+    true,
+  );
 });
 
 test("the machine-readable guide publishes all five skill-only agent targets", () => {
@@ -418,7 +552,11 @@ test("the machine-readable guide publishes all five skill-only agent targets", (
 
 test("a genuine agent-cli failure surfaces its reason, not a false success", async () => {
   const env = makeEnv({
-    run: async () => ({ code: 1, stdout: "", stderr: "error: config file is read-only\n" }),
+    run: async () => ({
+      code: 1,
+      stdout: "",
+      stderr: "error: config file is read-only\n",
+    }),
   });
   const result = await registerMcpServer("claude", env);
   assert.equal(result.method, "manual");
@@ -433,18 +571,31 @@ test("snippet matches the shape each agent actually reads", () => {
     command: "npx",
     args: ["-y", "@clipy/mcp@latest"],
   });
-  assert.equal(JSON.parse(mcpSnippetFor("opencode", env)).mcp.clipy.type, "local");
+  assert.equal(
+    JSON.parse(mcpSnippetFor("opencode", env)).mcp.clipy.type,
+    "local",
+  );
 });
 
 test("shortPath collapses the home directory", () => {
-  assert.equal(shortPath("/Users/x/.cursor/mcp.json", "/Users/x"), "~/.cursor/mcp.json");
+  assert.equal(
+    shortPath("/Users/x/.cursor/mcp.json", "/Users/x"),
+    "~/.cursor/mcp.json",
+  );
   assert.equal(shortPath("/etc/mcp.json", "/Users/x"), "/etc/mcp.json");
 });
 
 test("the completion box stays rectangular", () => {
-  const lines = renderSetupBox("Clipy setup complete", ["a", "a much longer row than the first one"]).split("\n");
+  const lines = renderSetupBox("Clipy setup complete", [
+    "a",
+    "a much longer row than the first one",
+  ]).split("\n");
   const widths = new Set(lines.map((l) => [...l].length));
-  assert.equal(widths.size, 1, `every line must be the same width, got ${[...widths].join(",")}`);
+  assert.equal(
+    widths.size,
+    1,
+    `every line must be the same width, got ${[...widths].join(",")}`,
+  );
 });
 
 test("an over-long row is clipped, not allowed to blow out the box", () => {
@@ -463,8 +614,20 @@ test("claude setup adds the Clipy marketplace and installs /record and /watch", 
   const env = makeEnv({
     run: async (command, args) => {
       calls.push([command, ...args].join(" "));
-      if (args[1] === "marketplace") return { code: 0, stdout: json({ outcome: "ok", marketplace: "clipy" }), stderr: "" };
-      return { code: 0, stdout: json({ outcome: "ok", message: `Successfully installed plugin: ${args[2]}` }), stderr: "" };
+      if (args[1] === "marketplace")
+        return {
+          code: 0,
+          stdout: json({ outcome: "ok", marketplace: "clipy" }),
+          stderr: "",
+        };
+      return {
+        code: 0,
+        stdout: json({
+          outcome: "ok",
+          message: `Successfully installed plugin: ${args[2]}`,
+        }),
+        stderr: "",
+      };
     },
   });
   const result = await installClaudePlugins(env);
@@ -476,11 +639,14 @@ test("claude setup adds the Clipy marketplace and installs /record and /watch", 
     "claude plugin install watch@clipy --scope user --json",
     "claude plugin install clipy-record@clipy --scope user --json",
   ]);
-  assert.deepEqual(result.plugins.map((p) => [p.name, p.installed, p.alreadyInstalled]), [
-    ["record", true, false],
-    ["watch", true, false],
-    ["clipy-record", true, false],
-  ]);
+  assert.deepEqual(
+    result.plugins.map((p) => [p.name, p.installed, p.alreadyInstalled]),
+    [
+      ["record", true, false],
+      ["watch", true, false],
+      ["clipy-record", true, false],
+    ],
+  );
   assert.equal(result.command, undefined);
 });
 
@@ -488,9 +654,16 @@ test("re-running setup reports plugins already installed, not failed", async () 
   const env = makeEnv({
     run: async (_command, args) => ({
       code: 0,
-      stdout: args[1] === "marketplace"
-        ? json({ outcome: "ok", message: "Marketplace 'clipy' already on disk" })
-        : json({ outcome: "ok", message: `Plugin "${args[2]}" is already installed (scope: user)` }),
+      stdout:
+        args[1] === "marketplace"
+          ? json({
+              outcome: "ok",
+              message: "Marketplace 'clipy' already on disk",
+            })
+          : json({
+              outcome: "ok",
+              message: `Plugin "${args[2]}" is already installed (scope: user)`,
+            }),
       stderr: "",
     }),
   });
@@ -502,22 +675,44 @@ test("re-running setup reports plugins already installed, not failed", async () 
 test("a plugin that fails is reported with the command to run by hand", async () => {
   const env = makeEnv({
     run: async (_command, args) => {
-      if (args[1] === "marketplace") return { code: 0, stdout: json({ outcome: "ok" }), stderr: "" };
+      if (args[1] === "marketplace")
+        return { code: 0, stdout: json({ outcome: "ok" }), stderr: "" };
       if (args[2] === "watch@clipy") {
-        return { code: 1, stdout: json({ outcome: "failed", message: 'Plugin "watch" not found in marketplace "clipy"' }), stderr: "" };
+        return {
+          code: 1,
+          stdout: json({
+            outcome: "failed",
+            message: 'Plugin "watch" not found in marketplace "clipy"',
+          }),
+          stderr: "",
+        };
       }
-      return { code: 0, stdout: json({ outcome: "ok", message: "Successfully installed" }), stderr: "" };
+      return {
+        code: 0,
+        stdout: json({ outcome: "ok", message: "Successfully installed" }),
+        stderr: "",
+      };
     },
   });
   const result = await installClaudePlugins(env);
   assert.equal(result.ok, false);
   assert.equal(result.plugins[0].installed, true);
   assert.match(result.plugins[1].error, /not found in marketplace/);
-  assert.match(result.command, /^claude plugin marketplace add clipy-recorder\/clipy && claude plugin install record@clipy/);
+  assert.match(
+    result.command,
+    /^claude plugin marketplace add clipy-recorder\/clipy && claude plugin install record@clipy/,
+  );
 });
 
 test("without the claude command, nothing throws and the manual command is given", async () => {
-  const env = makeEnv({ run: async () => ({ code: -1, stdout: "", stderr: "", spawnError: "spawn claude ENOENT" }) });
+  const env = makeEnv({
+    run: async () => ({
+      code: -1,
+      stdout: "",
+      stderr: "",
+      spawnError: "spawn claude ENOENT",
+    }),
+  });
   const result = await installClaudePlugins(env);
   assert.equal(result.ok, false);
   assert.equal(result.marketplace.added, false);
@@ -536,5 +731,7 @@ for (const [name, fn] of tests) {
     process.stdout.write(`  ✗ ${name}\n    ${e.message}\n`);
   }
 }
-process.stdout.write(failed ? `\n${failed} failing\n` : `\n${tests.length} passing\n`);
+process.stdout.write(
+  failed ? `\n${failed} failing\n` : `\n${tests.length} passing\n`,
+);
 process.exit(failed ? 1 : 0);

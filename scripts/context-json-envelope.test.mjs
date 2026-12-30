@@ -13,7 +13,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, dirname } from "node:path";
+import { join, dirname, delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -24,35 +24,115 @@ const binDir = join(dir, "bin");
 mkdirSync(home);
 mkdirSync(binDir);
 
-// A yt-dlp that reports a real video with zero caption tracks.
-const META = { id: "dQw4w9WgXcQ", title: "No captions here", duration: 42, subtitles: {}, automatic_captions: {} };
+const isWindows = process.platform === "win32";
+
+// A platform-compatible yt-dlp stub that reports a real video with zero caption tracks.
+const META = {
+  id: "dQw4w9WgXcQ",
+  title: "No captions here",
+  duration: 42,
+  subtitles: {},
+  automatic_captions: {},
+};
+
+const ytDlpStub = join(binDir, isWindows ? "yt-dlp.exe" : "yt-dlp");
+
 writeFileSync(
-  join(binDir, "yt-dlp"),
-  `#!/usr/bin/env node
+  ytDlpStub,
+  isWindows
+    ? `
+const meta = ${JSON.stringify(JSON.stringify(META))};
+if (process.argv.includes("-J")) {
+  process.stdout.write(meta);
+  process.exit(0);
+}
+process.stderr.write("ERROR: no subtitles\\n");
+process.exit(1);
+`
+    : `#!/usr/bin/env node
 const meta = ${JSON.stringify(JSON.stringify(META))};
 if (process.argv.includes("-J")) { process.stdout.write(meta); process.exit(0); }
 process.stderr.write("ERROR: no subtitles\\n");
 process.exit(1);
 `,
 );
-chmodSync(join(binDir, "yt-dlp"), 0o755);
+
+if (!isWindows) {
+  chmodSync(ytDlpStub, 0o755);
+}
+
+// Windows cannot directly execute the JavaScript .exe stub.
+// Redirect yt-dlp.exe through the current Node.js executable.
+const preload = join(dir, "spawn-preload.cjs");
+
+if (isWindows) {
+  writeFileSync(
+    preload,
+    `
+const childProcess = require("node:child_process");
+const { syncBuiltinESMExports } = require("node:module");
+
+const originalSpawn = childProcess.spawn;
+
+childProcess.spawn = function (command, args = [], options) {
+  if (String(command).toLowerCase().endsWith("yt-dlp.exe")) {
+    return originalSpawn(process.execPath, [command, ...args], options);
+  }
+
+  return originalSpawn(command, args, options);
+};
+
+syncBuiltinESMExports();
+`,
+  );
+}
 
 const video = join(dir, "clip.mp4");
 const made = spawnSync("ffmpeg", [
-  "-v", "error", "-f", "lavfi", "-i", "testsrc=duration=4:size=320x240:rate=10",
-  "-pix_fmt", "yuv420p", video,
+  "-v",
+  "error",
+  "-f",
+  "lavfi",
+  "-i",
+  "testsrc=duration=4:size=320x240:rate=10",
+  "-pix_fmt",
+  "yuv420p",
+  video,
 ]);
+
 assert.equal(made.status, 0, `could not build the test video: ${made.stderr}`);
+
 const vtt = join(dir, "clip.vtt");
-writeFileSync(vtt, "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nClick the button here.\n");
+writeFileSync(
+  vtt,
+  "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nClick the button here.\n",
+);
 
 function run(args, env = {}) {
   return new Promise((done) => {
     const child = spawn(process.execPath, [cli, "context", "import", ...args], {
-      env: { ...process.env, HOME: home, USERPROFILE: home, PATH: `${binDir}:${process.env.PATH}`, ...env },
+      env: {
+        ...process.env,
+        HOME: home,
+        USERPROFILE: home,
+        PATH: [binDir, process.env.PATH].filter(Boolean).join(delimiter),
+        ...(isWindows
+          ? {
+              NODE_OPTIONS: [
+                process.env.NODE_OPTIONS,
+                `--require="${preload.replace(/\\/g, "/")}"`,
+              ]
+                .filter(Boolean)
+                .join(" "),
+            }
+          : {}),
+        ...env,
+      },
     });
+
     let stdout = "";
     let stderr = "";
+
     child.stdout.on("data", (d) => (stdout += d));
     child.stderr.on("data", (d) => (stderr += d));
     child.on("close", (status) => done({ status, stdout, stderr }));
@@ -61,9 +141,26 @@ function run(args, env = {}) {
 
 /** Every --json run must print exactly one object, whatever happened. */
 function soleJson(res) {
-  const parsed = JSON.parse(res.stdout);
-  assert.equal(typeof parsed, "object");
-  return parsed;
+  if (!res.stdout.trim()) {
+    throw new Error(
+      [
+        "Expected a JSON response, but stdout was empty.",
+        `Exit status: ${res.status}`,
+        `STDERR:\n${res.stderr || "(empty)"}`,
+      ].join("\n"),
+    );
+  }
+
+  try {
+    const parsed = JSON.parse(res.stdout);
+    assert.equal(typeof parsed, "object");
+    return parsed;
+  } catch (error) {
+    throw new Error(
+      `Invalid JSON response.\nSTDOUT:\n${res.stdout}\nSTDERR:\n${res.stderr}`,
+      { cause: error },
+    );
+  }
 }
 
 function assertErrorEnvelope(body, code) {
@@ -72,30 +169,58 @@ function assertErrorEnvelope(body, code) {
   assert.equal(typeof body.error, "string");
   assert.ok(body.error.length > 0, "error must be a human sentence");
   assert.equal(typeof body.remediation, "string");
-  assert.ok(body.remediation.length > 0, "remediation must name the next action");
-  assert.ok("partial" in body, "partial must be present (null when nothing survived)");
+  assert.ok(
+    body.remediation.length > 0,
+    "remediation must name the next action",
+  );
+  assert.ok(
+    "partial" in body,
+    "partial must be present (null when nothing survived)",
+  );
 }
 
 // --- no captions -----------------------------------------------------------
 
-const noCaptions = await run(["https://www.youtube.com/watch?v=dQw4w9WgXcQ", "--output", dir, "--json"]);
+const noCaptions = await run([
+  "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+  "--output",
+  dir,
+  "--json",
+]);
+
 assert.equal(noCaptions.status, 1, "a failed import exits 1");
 const noCapBody = soleJson(noCaptions);
 assertErrorEnvelope(noCapBody, "no_captions");
-assert.match(noCapBody.remediation, /--transcript/, "the remedy for no captions is supplying one");
+
+assert.match(
+  noCapBody.remediation,
+  /--transcript/,
+  "the remedy for no captions is supplying one",
+);
 
 // --- invalid url (no video id) ---------------------------------------------
 
-const badUrl = await run(["https://www.youtube.com/@someChannel", "--output", dir, "--json"]);
+const badUrl = await run([
+  "https://www.youtube.com/@someChannel",
+  "--output",
+  dir,
+  "--json",
+]);
+
 assert.equal(badUrl.status, 1);
 assertErrorEnvelope(soleJson(badUrl), "invalid_url");
 
 // --- missing ffmpeg (PATH stripped) ----------------------------------------
 
-const noFfmpeg = await run([video, "--transcript", vtt, "--output", dir, "--json"], { PATH: binDir });
+const noFfmpeg = await run(
+  [video, "--transcript", vtt, "--output", dir, "--json"],
+  { PATH: binDir },
+);
+
 assert.equal(noFfmpeg.status, 1);
 const ffBody = soleJson(noFfmpeg);
 assertErrorEnvelope(ffBody, "ffmpeg_missing");
+
 assert.match(
   ffBody.remediation,
   /^(brew install ffmpeg|sudo apt install ffmpeg|winget install Gyan\.FFmpeg)$/,
@@ -110,7 +235,9 @@ async function withServer(handler, fn) {
     req.on("data", (c) => (body += c));
     req.on("end", () => handler(req, res, body));
   });
+
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
+
   try {
     return await fn(server.address().port);
   } finally {
@@ -129,11 +256,21 @@ const unauthorized = await withServer(
       CLIPY_API_URL: `http://127.0.0.1:${port}`,
     }),
 );
+
 assert.equal(unauthorized.status, 1);
 const authBody = soleJson(unauthorized);
 assertErrorEnvelope(authBody, "auth_required");
-assert.equal(authBody.remediation, "clipy login", "the auth remedy must be the literal command");
-assert.ok(authBody.partial && authBody.partial.bundlePath, "the local bundle survived and must be reported");
+
+assert.equal(
+  authBody.remediation,
+  "clipy login",
+  "the auth remedy must be the literal command",
+);
+
+assert.ok(
+  authBody.partial && authBody.partial.bundlePath,
+  "the local bundle survived and must be reported",
+);
 
 // --- partial success: transcript synced, frames failed ---------------------
 
@@ -160,6 +297,7 @@ const partial = await withServer(
       );
       return;
     }
+
     res.writeHead(500, { "content-type": "application/json" });
     res.end(JSON.stringify({ error: "frame storage is down" }));
   },
@@ -170,42 +308,112 @@ const partial = await withServer(
     }),
 );
 
-assert.equal(partial.status, 0, "a partial success MUST exit 0 — the document exists");
+assert.equal(
+  partial.status,
+  0,
+  "a partial success MUST exit 0 — the document exists",
+);
+
 const partialBody = soleJson(partial);
 assert.equal(partialBody.ok, true, "partial success is still ok:true");
-assert.equal(partialBody.publicId, "xg61vyh0d4dy", "the data that DID succeed must be complete");
+
+assert.equal(
+  partialBody.publicId,
+  "xg61vyh0d4dy",
+  "the data that DID succeed must be complete",
+);
+
 assert.ok(partialBody.bundlePath, "the bundle path must survive a partial");
-assert.ok(partialBody.contextPath.endsWith("recording.arec"), "an agent needs the AREC file, not just the directory");
-assert.ok(Array.isArray(partialBody.warnings) && partialBody.warnings.length > 0, "the failure must surface as a warning");
+
+assert.ok(
+  partialBody.contextPath.endsWith("recording.arec"),
+  "an agent needs the AREC file, not just the directory",
+);
+
+assert.ok(
+  Array.isArray(partialBody.warnings) && partialBody.warnings.length > 0,
+  "the failure must surface as a warning",
+);
+
 const warning = partialBody.warnings[0];
 assert.equal(warning.code, "frames_upload_failed");
 assert.ok(warning.error.length > 0 && warning.remediation.length > 0);
-assert.match(warning.remediation, /clipy context import/, "the remedy is re-running the same import");
+
+assert.match(
+  warning.remediation,
+  /clipy context import/,
+  "the remedy is re-running the same import",
+);
 
 // --- a clean success carries an empty warnings array ----------------------
 
-const clean = await run([video, "--transcript", vtt, "--output", dir, "--json"]);
+const clean = await run([
+  video,
+  "--transcript",
+  vtt,
+  "--output",
+  dir,
+  "--json",
+]);
+
 assert.equal(clean.status, 0);
 const cleanBody = soleJson(clean);
 assert.equal(cleanBody.ok, true);
-assert.deepEqual(cleanBody.warnings, [], "warnings must always be present, empty on a clean run");
+
+assert.deepEqual(
+  cleanBody.warnings,
+  [],
+  "warnings must always be present, empty on a clean run",
+);
 
 // --- the human path always carries the same remediation -------------------
 
-const humanFail = await run(["https://www.youtube.com/@someChannel", "--output", dir]);
+const humanFail = await run([
+  "https://www.youtube.com/@someChannel",
+  "--output",
+  dir,
+]);
+
 assert.equal(humanFail.status, 1);
 assert.match(humanFail.stderr, /error:/);
-assert.match(humanFail.stderr, /to fix: /, "human failures must state the remedy too");
-assert.equal(humanFail.stdout, "", "a failure must not print a partial result to stdout");
+
+assert.match(
+  humanFail.stderr,
+  /to fix: /,
+  "human failures must state the remedy too",
+);
+
+assert.equal(
+  humanFail.stdout,
+  "",
+  "a failure must not print a partial result to stdout",
+);
 
 // --- the human success leads with the headline ---------------------------
 
 const humanOk = await run([video, "--transcript", vtt, "--output", dir]);
+
 assert.equal(humanOk.status, 0);
-assert.match(humanOk.stdout, /Your agent-ready context for "clip\.mp4" is ready\./);
+
+assert.match(
+  humanOk.stdout,
+  /Your agent-ready context for "clip\.mp4" is ready\./,
+);
+
 assert.match(humanOk.stdout, /→ local bundle: .*recording\.arec/);
 assert.match(humanOk.stdout, /clipy context read /);
-assert.ok(!humanOk.stdout.includes("in your Clipy library"), "a local-only run must not claim a library entry");
-assert.match(humanOk.stdout, /transcript: 1 segments from user_file/, "the detail lines must still follow");
 
-process.stdout.write("✓ json envelope: one object per outcome, stable codes, runnable remediation, partial = exit 0\n");
+assert.ok(
+  !humanOk.stdout.includes("in your Clipy library"),
+  "a local-only run must not claim a library entry",
+);
+
+assert.match(
+  humanOk.stdout,
+  /transcript: 1 segments from user_file/,
+  "the detail lines must still follow",
+);
+
+process.stdout.write(
+  "✓ json envelope: one object per outcome, stable codes, runnable remediation, partial = exit 0\n",
+);

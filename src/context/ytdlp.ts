@@ -93,7 +93,11 @@ function run(bin: string, args: string[], timeoutMs: number): Promise<RunResult>
     });
   });
 }
-
+type UpdateRunner = (
+  bin: string,
+  args: string[],
+  timeoutMs: number,
+) => Promise<RunResult>;
 /** Both halves of a failed auto-install: what we were doing, and how to do it
  *  by hand. A user staring at "HTTP 403" cannot act; a user told the URL and
  *  the destination can. */
@@ -149,7 +153,7 @@ let cached: string | null = null;
  * stale binary might still work, and an unreachable GitHub must not block an
  * import that would otherwise succeed.
  */
-async function refreshManagedBinary(bin: string, notify: (msg: string) => void): Promise<void> {
+async function refreshManagedBinary(bin: string, notify: (msg: string) => void,updateRunner: UpdateRunner = run,): Promise<void> {
   if (bin !== managedPath()) return;
   let age: number;
   try {
@@ -163,7 +167,7 @@ async function refreshManagedBinary(bin: string, notify: (msg: string) => void):
     `Your yt-dlp copy is ${Math.floor(age / (24 * 60 * 60 * 1000))} days old — updating it (YouTube breaks extraction often; this is Clipy's own copy, not a system install)…`,
   );
   try {
-    const res = await run(bin, ["-U"], 120_000);
+    const res = await updateRunner(bin, ["-U"], 120_000);
     notify(
       res.code === 0
         ? "yt-dlp is up to date."
@@ -231,15 +235,23 @@ export function signInWallError(lastLine: string): ImportError {
   );
 }
 
-export async function resolveYtDlp(notify: (msg: string) => void): Promise<string> {
+export async function resolveYtDlp(
+  notify: (msg: string) => void,
+  updateRunner: UpdateRunner = run,
+): Promise<string> {
   if (cached) return cached;
+
   const managed = managedPath();
+
   if (existsSync(managed)) {
-    await refreshManagedBinary(managed, notify);
+    await refreshManagedBinary(managed, notify, updateRunner);
     return (cached = managed);
   }
+
   const found = onPath();
+
   if (found) return (cached = found);
+
   return (cached = await install(notify));
 }
 
@@ -272,8 +284,20 @@ function uploadDateOf(v: unknown): string | undefined {
 }
 
 /** yt-dlp -J on a single video. Only whitelisted fields survive. */
-export async function fetchVideoMeta(bin: string, url: string): Promise<YoutubeMeta> {
-  const res = await run(bin, ["--ignore-config", "--no-playlist", ...cookieArgs(), "-J", "--skip-download", url], 90_000);
+export async function fetchVideoMeta(
+  bin: string,
+  url: string,
+  runner: (
+    bin: string,
+    args: string[],
+    timeoutMs: number,
+  ) => Promise<RunResult> = run,
+): Promise<YoutubeMeta> {
+  const res = await runner(
+    bin,
+    ["--ignore-config", "--no-playlist", ...cookieArgs(), "-J", "--skip-download", url],
+    90_000,
+  );
   if (res.code !== 0) {
     const lastLine = res.stderr.trim().split("\n").pop() ?? `exit ${res.code}`;
     if (isSignInWall(res.stderr)) throw signInWallError(lastLine);

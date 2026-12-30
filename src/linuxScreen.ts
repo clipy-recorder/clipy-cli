@@ -26,6 +26,7 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import {posix} from "node:path";
 
 export interface LinuxDisplayInfo {
   id: number;
@@ -797,7 +798,7 @@ export function describeCaps(caps: FfmpegCaps): string {
  * capture, is never picked up.
  */
 export function orphanedCaptureProcesses(tmpDir: string, procRoot = "/proc"): number[] {
-  const marker = `${join(tmpDir, "segment-")}`;
+  const marker = posix.join(tmpDir, "segment-");
   let entries: string[];
   try {
     entries = readdirSync(procRoot);
