@@ -261,6 +261,22 @@ const YT = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
   assert.ok(manifest.frames.some((f) => f.timestampMs === 20_000 && !f.caption), "the requested frame is there, uncaptioned");
 }
 
+// Explicit timestamps can bracket a screen change within a single second.
+{
+  const close = await runCli([
+    video, "--transcript", vtt, "--output", join(dir, "out-close"),
+    "--max-frames", "1", "--frame-at", "8.2,7.8,8.2",
+  ]);
+  assert.equal(close.status, 0, close.stderr);
+  const result = JSON.parse(close.stdout);
+  const manifest = JSON.parse(readFileSync(join(result.bundlePath, "manifest.json"), "utf8"));
+  const requested = manifest.frames.filter((f) => !f.caption);
+  assert.deepEqual(requested.map((f) => f.timestampMs), [7_800, 8_200],
+    "both explicit timestamps must survive, in order, with exact duplicates removed");
+  assert.notEqual(requested[0].sha256, requested[1].sha256,
+    "the two frames show different screens across the change at 8s");
+}
+
 // 3. Flags that contradict each other fail before anything is written.
 for (const [args, pattern] of [
   [["--frames", "--no-frames"], /--frames asks for frames and --no-frames refuses them/],

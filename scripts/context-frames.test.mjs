@@ -217,6 +217,21 @@ assert.ok(
 );
 assert.match(failMd, /idempotent/, "the reader must know re-running will not duplicate the document");
 
+// Two user picks near the same server pick must not hide a different pick
+// that failed to extract (here the second server time is at the end of the clip).
+const closeDir = mkdtempSync(join(tmpdir(), "clipy-frames-close-"));
+const close = await run(["--frame-at", "0.9,1.2"], closeDir, {
+  classification: {
+    ...CLASSIFICATION,
+    frameTimestampsMs: [1000, 5000],
+  },
+});
+assert.equal(close.status, 0, close.stderr);
+assert.deepEqual(close.seen.frames.body.frames.map((f) => f.timestampMs), [900, 1200]);
+const closeManifest = JSON.parse(readFileSync(join(JSON.parse(close.stdout).bundlePath, "manifest.json"), "utf8"));
+assert.equal(closeManifest.completeness.status, "incomplete");
+assert.equal(closeManifest.completeness.missingFrames, 1, "the missing server frame must still be reported");
+
 // --- transcript-only BY DESIGN reads differently ---------------------------
 
 const gateDir = mkdtempSync(join(tmpdir(), "clipy-frames-gate-"));
