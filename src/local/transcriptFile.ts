@@ -36,7 +36,7 @@ export async function readTranscriptFile(path: string, durationMs?: number): Pro
   else if (ext === ".json") {
     let parsed: unknown;
     try {
-      parsed = JSON.parse(text);
+      parsed = JSON.parse(text.replace(/^\uFEFF/, ""));
     } catch {
       throw new Error(`${basename(path)} is not valid JSON`);
     }
