@@ -18,6 +18,16 @@ let requests = 0;
 let lastBody = null;
 let responseStatus = 200;
 const server = createServer(async (req, res) => {
+  if (req.method === "GET" && req.url === "/api/v1/recordings/public-1/transcript") {
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+      status: "ready",
+      transcript: { segments: [
+        { start: 0, end: 1.5, text: "Open <settings> & save\r\n\r\nThen continue." },
+        { start: 2, end: 3, text: "Second cue" },
+      ] },
+    }));
+    return;
+  }
   if (req.method !== "PUT" || req.url !== "/api/v1/recordings/public-1/transcript") {
     res.writeHead(404).end();
     return;
@@ -59,6 +69,10 @@ function run(args) {
 }
 
 try {
+  const vtt = await run(["transcript", "public-1", "--vtt"]);
+  assert.equal(vtt.code, 0, vtt.stderr);
+  assert.equal(vtt.stdout, "WEBVTT\n\n00:00:00.000 --> 00:00:01.500\nOpen &lt;settings&gt; &amp; save\nThen continue.\n\n00:00:02.000 --> 00:00:03.000\nSecond cue\n");
+
   const guide = await run(["guide", "--json"]);
   assert.equal(guide.code, 0, guide.stderr);
   const transcriptGuide = JSON.parse(guide.stdout).commands.find(
