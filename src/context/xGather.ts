@@ -11,8 +11,9 @@
 import { cpSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ArecPostArticle, ArecPostPhoto } from "../local/arec.js";
-import { articlePictures, readArticlePicture, readWholeXPost, type ClipyServer, type WholeXPost } from "./xWhole.js";
-import { canonicalXUrl, downloadXPhoto, type XPost } from "./xPost.js";
+import { ImportError, isImportError } from "./errors.js";
+import { articlePictures, readArticlePicture, readWholeXPost, readXPostFromClipy, type ClipyServer, type WholeXPost } from "./xWhole.js";
+import { canonicalXUrl, downloadXPhoto, fetchXPost, type XPost } from "./xPost.js";
 
 export const PHOTOS_DIR = "photos";
 /** An Article can hold hundreds. The rest stay named in its text. */
@@ -33,11 +34,16 @@ export interface GatheredPost {
   notes: string[];
 }
 
-export interface GatherOptions {
+interface ReadOptions {
   /** Null when this machine is not signed in to Clipy. */
   server: ClipyServer | null;
   /** --local: nothing may be asked of Clipy. */
   localOnly: boolean;
+}
+
+export interface GatherOptions extends ReadOptions {
+  /** Clipy's server has read the post already, because X turned this machine away. */
+  whole?: WholeXPost;
   /** Files are written to `photos/` in here. */
   workDir: string;
   say: (line: string) => void;
@@ -51,6 +57,40 @@ async function inTurns<T>(items: readonly T[], work: (item: T) => Promise<void>,
       for (let item = queue.shift(); item !== undefined; item = queue.shift()) await work(item);
     }),
   );
+}
+
+/**
+ * The post itself. X's embed service is asked first, with no account. Since
+ * December 2026 it turns most such reads away, so a signed-in CLI then asks
+ * Clipy's server, which reads the post whole (`whole`).
+ */
+export async function readXPost(postId: string, { server, localOnly, say }: ReadOptions & Pick<GatherOptions, "say">): Promise<{ post: XPost; whole?: WholeXPost }> {
+  try {
+    return { post: await fetchXPost(postId) };
+  } catch (e) {
+    if (!isImportError(e) || e.code !== "x_unreachable") throw e;
+    const url = canonicalXUrl(postId);
+    if (localOnly || !server) {
+      const what = "and Clipy reads the post on its server (only the post's link is sent)";
+      throw new ImportError(
+        "x_unreachable",
+        `X did not show post ${postId} without an account. ${e.message}`,
+        localOnly
+          ? `Run this again without --local, signed in to Clipy (clipy login), ${what}. Or open the post in a browser: ${url}`
+          : `Sign in with clipy login and run this again, ${what}. Or open the post in a browser: ${url}`,
+      );
+    }
+    say("X did not show the post, so Clipy reads it on its server…");
+    try {
+      return await readXPostFromClipy(server, postId);
+    } catch (failed) {
+      throw new ImportError(
+        "x_unreachable",
+        `X did not show post ${postId} without an account, and Clipy could not read it: ${(failed as Error).message}.`,
+        `If that does not say what to do, run this again in a few minutes. Or open the post in a browser: ${url}`,
+      );
+    }
+  }
 }
 
 export async function gatherXPost(post: XPost, opts: GatherOptions): Promise<GatheredPost> {
@@ -72,9 +112,9 @@ export async function gatherXPost(post: XPost, opts: GatherOptions): Promise<Gat
   const unsure = post.textMaybeCut || quoted?.textMaybeCut === true || bare;
   const server = opts.localOnly ? null : opts.server;
 
-  let whole: WholeXPost = {};
+  let whole: WholeXPost = opts.whole ?? {};
   let failed: string | null = null;
-  const ask = cut || unsure || preview !== null;
+  const ask = !opts.whole && (cut || unsure || preview !== null);
   if (ask && server) {
     say(preview ? "Reading the whole Article through Clipy…" : "Reading the whole text through Clipy…");
     try {
@@ -142,7 +182,7 @@ export async function gatherXPost(post: XPost, opts: GatherOptions): Promise<Gat
     );
   }
   const article = await gatherArticle();
-  return { text, quotedText, photos, ...(article ? { article } : {}), askedClipy: ask && server !== null, warnings, notes };
+  return { text, quotedText, photos, ...(article ? { article } : {}), askedClipy: opts.whole !== undefined || (ask && server !== null), warnings, notes };
 
   async function gatherArticle(): Promise<ArecPostArticle | undefined> {
     const found = whole.article;

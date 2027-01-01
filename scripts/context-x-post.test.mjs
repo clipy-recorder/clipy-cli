@@ -92,6 +92,8 @@ const KEY = "clipy_sk_live_test";
 const ARTICLE_LINK = "http://x.com/i/article/2100000000000000000";
 
 const posts = {};
+/** X turns every read away, as it does for most since December 2026. */
+let refusing = false;
 /** What the MCP stand-in answers: (tool, arguments) to text and images, or an error. */
 let clipy = () => ({ error: "not expected" });
 let clipyStatus = 200;
@@ -103,6 +105,10 @@ const server = createServer((req, res) => {
   const url = new URL(req.url, "http://localhost");
   hits.push(url.pathname);
   if (url.pathname === "/tweet-result") {
+    if (refusing) {
+      res.writeHead(403, { "content-type": "application/json" }).end(JSON.stringify({ error: "Forbidden." }));
+      return;
+    }
     const answer = posts[url.searchParams.get("id")];
     res.writeHead(answer ? 200 : 404, { "content-type": "application/json" }).end(answer ? JSON.stringify(answer) : "");
     return;
@@ -442,6 +448,90 @@ try {
   const bare = await run([ARTICLE_LINK, "--json"]);
   assert.equal(JSON.parse(bare.stdout).code, "invalid_url");
   assert.match(JSON.parse(bare.stdout).error, /number of the X Article/);
+
+  // --- X turns the read away: a signed-in CLI reads the post through Clipy ---
+  refusing = true;
+  {
+    const hosted = {
+      post: {
+        url: "https://x.com/i/status/120",
+        author: "@ann",
+        text: "Look & see",
+        createdAt: "Wed Dec 30 19:58:56 +0000 2026",
+        attachments: [
+          { number: 1, type: "photo", altText: "A chart", imageUrl: `${origin}/media/good.png` },
+          { number: 2, type: "video", duration: "0:15", watchWith: "https://x.com/i/status/120/video/2" },
+        ],
+        quotedPost: { url: "https://x.com/i/status/121", author: "@bob", text: "The original", attachments: [{ number: 1, type: "photo", imageUrl: "https://evil.example/media/A.jpg" }] },
+        poll: { options: [{ label: "This", votes: 12 }, { label: "That" }] },
+      },
+    };
+    clipy = () => ({ text: hosted });
+    const { result, arec } = await read("https://x.com/ann/status/120", { signedIn: true });
+    assert.deepEqual(asked.map((a) => [a.name, a.args]), [["watch_video", { url: "https://x.com/i/status/120", pictures: false, postOnly: true }]], "one call reads it all");
+    assert.equal(result.type, "post");
+    assert.deepEqual(result.source, { kind: "x", url: "https://x.com/ann/status/120", postId: "120", author: "ann" });
+    assert.deepEqual(result.photos, [
+      { number: 1, files: ["photos/1.png"], alt: "A chart" },
+      { number: 1, files: [], quoted: true },
+    ]);
+    assert.equal(result.warnings.length, 2);
+    assert.match(result.warnings[0], /has a video that X gives no file of/);
+    assert.match(result.warnings[1], /Photo 1 of the quoted post could not be saved: X gave no address/);
+    assert.match(arec, /^# @ann on X: Look & see$/m);
+    assert.match(arec, /^- Posted: 2026-12-30T19:58:56\.000Z$/m);
+    assert.match(arec, /^- Quoted post: https:\/\/x\.com\/bob\/status\/121 by @bob$/m);
+    assert.match(arec, /The post's link was sent to Clipy/);
+    assert.match(arec, /^- This: 12 votes when it was read\n- That$/m);
+    assert.ok(arec.includes("> The original"));
+
+    // A post that opens an Article, whole and with its pictures.
+    clipy = (name) =>
+      name === "get_video_pictures"
+        ? { text: "Picture 1, the cover, from the article", images: [PNG] }
+        : { text: { post: { url: "https://x.com/i/status/122", author: "@ann", text: ARTICLE_LINK, article: ARTICLE_LINK, attachments: [] }, article: { url: ARTICLE_LINK, title: "How I did it", author: "@ann", text: "[Picture 1, the cover]\n\nIt began", nextFrom: null } } };
+    const article = await read("https://x.com/ann/status/122", { signedIn: true });
+    assert.deepEqual(article.result.article, { title: "How I did it", author: "@ann", url: ARTICLE_LINK, whole: true, pictures: 1 });
+    assert.deepEqual(article.result.warnings, []);
+    assert.match(article.arec, /^# @ann on X: How I did it$/m);
+    assert.equal(asked.filter((a) => a.name === "watch_video").length, 1);
+
+    // The video is downloaded from X when Clipy names its file.
+    if (mp4) {
+      clipy = () => ({ text: { post: { ...hosted.post, attachments: [hosted.post.attachments[0], { number: 2, type: "video", duration: "0:04", files: [{ url: `${origin}/v/640x360/a.mp4`, bitrate: 1 }] }] } } });
+      const talk = join(work, "short.vtt");
+      writeFileSync(talk, "WEBVTT\n\n00:00:00.500 --> 00:00:02.000\nThis button breaks\n");
+      const video = await read("https://x.com/ann/status/120/video/2", { signedIn: true, args: ["--transcript", talk] });
+      assert.deepEqual(video.result.source.video, { index: 1, of: 1, fromQuoted: false, kind: "video" });
+      assert.ok(existsSync(join(video.out, "recording.mp4")));
+      assert.deepEqual(video.result.photos[0].files, ["photos/1.png"]);
+    }
+
+    /** One import that fails, and what it says. */
+    const fails = async (args, opts) => {
+      const out = join(work, `refused-${++n}`);
+      const r = await run([...args, "--out", out, "--json"], opts);
+      assert.equal(r.code, 1);
+      assert.equal(existsSync(out), false);
+      return JSON.parse(r.stdout);
+    };
+    // Without an account the error says how to get it, and Clipy is not asked.
+    asked.length = 0;
+    const signedOut = await fails(["https://x.com/ann/status/120"]);
+    assert.equal(signedOut.code, "x_unreachable");
+    assert.match(signedOut.error, /HTTP 403/);
+    assert.match(signedOut.remediation, /clipy login.*only the post's link is sent.*https:\/\/x\.com\/i\/status\/120/s);
+    assert.match((await fails(["https://x.com/ann/status/120", "--local"], { signedIn: true })).remediation, /without --local/);
+    assert.equal(asked.length, 0);
+
+    clipy = () => ({ error: "This Clipy account has watched its 5 new videos for today. It can watch more after midnight UTC." });
+    const spent = await fails(["https://x.com/ann/status/120"], { signedIn: true });
+    assert.equal(spent.code, "x_unreachable");
+    assert.match(spent.error, /its 5 new videos for today/);
+    clipy = () => ({ text: { video: null } });
+    assert.match((await fails(["https://x.com/ann/status/120"], { signedIn: true })).error, /answered without the post/);
+  }
+  refusing = false;
 
   // --- a video with photos beside it, a cut text and a quoted post ---
   if (mp4) {

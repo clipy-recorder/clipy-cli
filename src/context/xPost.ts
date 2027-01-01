@@ -202,7 +202,7 @@ function str(v: unknown): string {
   return typeof v === "string" ? v : "";
 }
 
-function parseVariants(raw: unknown): XVideoVariant[] {
+export function parseVariants(raw: unknown): XVideoVariant[] {
   if (!Array.isArray(raw)) return [];
   const out: XVideoVariant[] = [];
   for (const item of raw) {
@@ -434,6 +434,13 @@ export function chooseVideo(post: XPost, ref: XStatusRef): XVideoChoice {
   const own = post.videos;
   const source = own.length > 0 ? own : post.quoted?.videos ?? [];
   const fromQuoted = own.length === 0 && source.length > 0;
+  if (source.length === 0 && post.videosWithoutFile > 0) {
+    throw new ImportError(
+      "no_video",
+      `X post ${post.postId} has a video, and there is no file of it to download.`,
+      "Pass the post's own link, without /video/ and without --transcript, to read its text and photos. Open the post in a browser to see the video.",
+    );
+  }
   if (source.length === 0) {
     const what = post.photoCount > 0 ? `${post.photoCount} photo${post.photoCount === 1 ? "" : "s"} and no video` : "no video";
     throw new ImportError(
@@ -487,7 +494,7 @@ function unreachable(detail: string): ImportError {
   );
 }
 
-/** Reads one post from the public embed endpoint. */
+/** Reads one post from the public embed endpoint. X turns many of these away (HTTP 403) since December 2026; see readXPost in xGather.ts. */
 export async function fetchXPost(postId: string): Promise<XPost> {
   const url = `${syndicationOrigin()}/tweet-result?id=${postId}&token=${syndicationToken(postId)}&lang=en`;
   let res: Response;

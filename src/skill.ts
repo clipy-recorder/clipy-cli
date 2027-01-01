@@ -15,7 +15,7 @@ description: Read and create Clipy screen recordings, turn screenshots or tool-n
 
 # Clipy — recordings you can read AND make
 
-Written for @clipy/cli + @clipy/mcp 0.31.0 (the two versions move in lockstep). If
+Written for @clipy/cli + @clipy/mcp 0.31.1 (the two versions move in lockstep). If
 \`clipy --version\` reports older, upgrade first: \`npm i -g @clipy/cli@latest\`.
 
 Clipy (clipy.online) is the screen recorder built to be agent-readable. Every
@@ -145,17 +145,16 @@ captions, so they need \`--transcript <.vtt|.srt|.json>\`.
 
     clipy context import https://x.com/<user>/status/<id> --json
 
-An X post is read from X's public embed service on your machine: no X account,
-no login, no API key. You get its text, every photo as a file in \`photos/\` (open
-them with your image-viewing tool), the post it quotes, and its video if it has
-one. Without a video the JSON has \`type: "post"\`, and neither ffmpeg nor a
+No X account is needed. You get the post's whole text, every photo as a file in
+\`photos/\` (open them with your image-viewing tool), the post it quotes, the whole
+X Article it opens, and its video if it has one. Without a video the JSON has \`type: "post"\`, and neither ffmpeg nor a
 speech model is needed.
 
-X leaves out the rest of a long post (after about 280 characters) and the body of
-an X Article. When the user is signed in to Clipy, the CLI sends the link of such a
-post (270 characters or more, or an Article) to Clipy, which reads it whole, and the Article is in \`recording.arec\` with its pictures.
-Otherwise \`warnings\` says what is missing: tell the user, and that
-\`clipy login\` gets it. \`--local\` never asks Clipy. Do not answer about an
+X rarely shows a post to a signed-out reader, so the user has to be signed in to
+Clipy: the CLI sends the post's link, and nothing else, to Clipy's server, which
+reads it whole. Signed out, or with \`--local\`, Clipy is never asked: the import ends
+in \`x_unreachable\`, or \`warnings\` says what is missing. Tell the user, and that
+\`clipy login\` gets it. Do not answer about an
 Article from its first lines as if you had read it (\`article.whole\` is false).
 
 A video is downloaded to a temp folder, then handled
@@ -289,7 +288,7 @@ envelope says, including partial states.
 | \`no_captions\` | the source publishes no transcript: a YouTube video captioned in no language, or one of the ~16% of Looms with none recorded | Nothing to transcribe from. Tell the user; offer to re-run with \`--transcript\`, or to proceed without the video. Not retryable. |
 | \`loom_unreachable\` | loom.com or its transcript CDN did not answer usefully | Usually transient. Re-run the SAME command once after a pause. If it repeats it is a network/proxy problem, not a bad link. |
 | \`no_video\` | a \`/video/<n>\` link or \`--transcript\` was given for an X post that has no video | Re-run with the post's own link and without \`--transcript\` to read its text and photos. |
-| \`x_unreachable\` | X's public embed service or video host did not answer usefully | Usually transient. Re-run the SAME command once after a pause. If it repeats it is a network/proxy problem, not a bad link. |
+| \`x_unreachable\` | X did not show the post, or its video host did not answer | Do what the remediation says: usually \`clipy login\`, then the same command, so that Clipy reads the post. Signed in already, re-run once after a pause. |
 | \`source_private\` | the video exists but is private or password-protected (for X: protected, deleted or age-restricted) | Ask the user for a public share link, or for an exported copy to import with \`--transcript\`. Re-running the same URL cannot help. |
 | \`ytdlp_missing\` | yt-dlp couldn't be installed or resolved | \`clipy doctor --json\` names the path it tried. Fix: let it auto-install (it lands in \`~/.clipy/bin\`), or install manually — \`brew install yt-dlp\` / \`pipx install yt-dlp\`. Then re-run. |
 | \`ytdlp_download_403\` | YouTube refused the media download | **The CLI already retried internally.** If you still see this, the transcript half may have succeeded — read the envelope for what synced. Tell the user frames are pending and the document is usable without them. Do NOT loop. |

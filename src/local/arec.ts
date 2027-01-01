@@ -92,7 +92,7 @@ export interface ArecPostOrigin {
   incomplete?: true;
   /** It has a video that could not be downloaded. */
   videoMissing?: true;
-  /** The post's link was sent to Clipy's server, to read what X's embed service leaves out. */
+  /** The post's link was sent to Clipy's server, to read what X does not show without an account. */
   askedClipy?: true;
   /** e.g. "video 2 of 3". */
   videoLabel?: string;
@@ -334,7 +334,7 @@ export function renderPostArec({ title, createdAt, origin, gaps, notes, compiler
     `- Holds: text, ${saved} photo${saved === 1 ? "" : "s"}, ${origin.article ? "an X Article" : "no X Article"}, ${noVideo}`,
     `- Duration: none, ${noVideo}`,
     `- Access: local copy of a public post, saved on this device. ${
-      origin.askedClipy ? "The post's link was sent to Clipy to read what X leaves out of its public embed service." : "Nothing was sent to Clipy."
+      origin.askedClipy ? "The post's link was sent to Clipy, which read what X does not show without an account." : "Nothing was sent to Clipy."
     }`,
     "- Metadata file: [metadata.json](metadata.json)",
     `- Compiler: ${inline(compiler)}`,
@@ -393,7 +393,7 @@ export function renderLocalArec(input: ArecInput): string {
   push(
     origin.kind === "post"
       ? `- Access: local copy of a public post's video, downloaded on this device; nothing was uploaded${
-          origin.askedClipy ? ". The post's link was sent to Clipy to read what X leaves out of its public embed service" : ""
+          origin.askedClipy ? ". The post's link was sent to Clipy, which read what X does not show without an account" : ""
         }`
       : "- Access: local file, no hosted URL",
   );

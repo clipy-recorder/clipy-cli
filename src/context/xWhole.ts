@@ -6,7 +6,12 @@
  * whole, with the same `watch_video` tool a chat uses, so a signed-in CLI asks
  * it. Only the post's public link is sent. Without a key, or with --local,
  * nothing here runs and the import says what is missing.
+ *
+ * When X's service turns the read away altogether, the same answer stands in
+ * for it (`readXPostFromClipy`): the words, the photos' addresses on X's photo
+ * host and the videos' files on X's video host.
  */
+import { canonicalXUrl, parseVariants, xPhotoUrl, type XPhoto, type XPost, type XPostCore, type XVideo } from "./xPost.js";
 
 /** Signed-in access to Clipy's server. */
 export interface ClipyServer {
@@ -123,7 +128,86 @@ async function watch(server: ClipyServer, url: string, articleFrom?: number): Pr
 
 /** The post's whole text, the quoted post's, and the whole Article either of them opens. */
 export async function readWholeXPost(server: ClipyServer, url: string): Promise<WholeXPost> {
+  return wholeFrom(server, url, await watch(server, url));
+}
+
+/** "1:02" or "1:02:03" as Clipy writes a length. */
+function durationMs(v: unknown): number {
+  const text = str(v);
+  return text && /^\d+(:\d{2}){1,2}$/.test(text) ? text.split(":").reduce((sum, part) => sum * 60 + Number(part), 0) * 1000 : 0;
+}
+
+function coreFromClipy(part: Json, postId: string): XPostCore {
+  const media: XPostCore["media"] = [];
+  const videos: XVideo[] = [];
+  const photos: XPhoto[] = [];
+  let videosWithoutFile = 0;
+  for (const raw of Array.isArray(part.attachments) ? part.attachments : []) {
+    const item = obj(raw);
+    const number = typeof item.number === "number" ? item.number : media.length + 1;
+    if (item.type === "photo") {
+      const url = xPhotoUrl(item.imageUrl);
+      const alt = str(item.altText);
+      photos.push({ number, ...(url ? { url } : {}), ...(alt ? { alt } : {}) });
+      media.push("photo");
+      continue;
+    }
+    if (item.type !== "video" && item.type !== "gif") continue;
+    const files = (Array.isArray(item.files) ? item.files : []).map((file) => ({ ...obj(file), content_type: "video/mp4" }));
+    const variants = parseVariants(files);
+    if (variants.length === 0) {
+      videosWithoutFile++;
+      continue;
+    }
+    const video: XVideo = { kind: item.type, durationMs: durationMs(item.duration), variants };
+    videos.push(video);
+    media.push(video);
+  }
+  const created = new Date(str(part.createdAt) ?? Number.NaN);
+  const article = str(part.article);
+  return {
+    postId,
+    media,
+    screenName: (str(part.author) ?? "").replace(/^@/, ""),
+    authorName: "",
+    text: lines(part.text) ?? "",
+    createdAt: Number.isNaN(created.getTime()) ? null : created.toISOString(),
+    videos,
+    photoCount: photos.length,
+    photos,
+    textCut: part.textCut === true,
+    textMaybeCut: false,
+    article: article ? { url: article } : null,
+    poll: null,
+    videosWithoutFile,
+  };
+}
+
+/** The whole post as Clipy's server reads it, in the shape X's embed service gives. Throws an Error with a clause for a person. */
+export async function readXPostFromClipy(server: ClipyServer, postId: string): Promise<{ post: XPost; whole: WholeXPost }> {
+  const url = canonicalXUrl(postId);
   const first = await watch(server, url);
+  const found = obj(first.post);
+  if (!Array.isArray(found.attachments)) throw new Error("Clipy's server answered without the post");
+  const quoted = obj(found.quotedPost);
+  const quotedId = /\/status\/(\d{1,20})/.exec(str(quoted.url) ?? "")?.[1] ?? "";
+  const poll = obj(found.poll).options;
+  const post: XPost = {
+    ...coreFromClipy(found, postId),
+    poll: Array.isArray(poll)
+      ? poll.flatMap((raw) => {
+          const { label, votes } = obj(raw);
+          const name = str(label);
+          return name ? [{ label: name, ...(typeof votes === "number" ? { votes } : {}) }] : [];
+        })
+      : null,
+    quoted: Array.isArray(quoted.attachments) ? coreFromClipy(quoted, quotedId) : null,
+    quotedWithheld: quoted.unavailable === true,
+  };
+  return { post, whole: await wholeFrom(server, url, first) };
+}
+
+async function wholeFrom(server: ClipyServer, url: string, first: Json): Promise<WholeXPost> {
   const post = obj(first.post);
   const quoted = obj(post.quotedPost);
   const out: WholeXPost = {};

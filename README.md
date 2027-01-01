@@ -62,7 +62,7 @@ video, a Loom link or a video file on your machine. In Claude Code, install the
 /watch https://youtube.com/watch?v=…
 ```
 
-For Codex, Cursor or any agent with a terminal, use the CLI. No account and no login:
+For Codex, Cursor or any agent with a terminal, use the CLI. YouTube and Loom links need no account and no login:
 
 ```bash
 npm i -g @clipy/cli
@@ -307,20 +307,19 @@ Local files carry no captions, so they need `--transcript <.vtt|.srt|.json>`.
 clipy context import https://x.com/<user>/status/<id> --json
 ```
 
-An X post is read from X's public embed service on your machine, with no X
-account, login or API key: its text, every photo (in `photos/`), the post it
-quotes, and its video if it has one. The result is a local folder whose
+You get the post's whole text, every photo (in `photos/`), the post it quotes,
+the whole X Article it opens with its pictures, and its video if it has one. No X
+account is needed. The result is a local folder whose
 `recording.arec` names the post's URL and author and quotes its text.
 
-X leaves two things out of that service: the rest of a long post, after about
-280 characters, and the body of an X Article. Sign in with `clipy login` and
-Clipy reads those on its server: for a long post (270 characters or more), an
-Article, or a post X sends nothing of, the CLI sends it the post's link, and
-nothing else, and saves the whole text and the whole Article with its pictures. Without an account,
-or with `--local`, nothing is sent to Clipy, and `warnings` in the JSON says what
-is missing. New posts read by Clipy count toward your account's daily limit.
+Sign in first with `clipy login`. The CLI asks X's public embed service for the
+post, and X rarely shows a post to a signed-out reader. It then sends the post's
+link, and nothing else, to Clipy's server, which reads the post whole. Without an
+account, or with `--local`, nothing is sent to Clipy: a post that X does not show
+ends in `x_unreachable`, and when X shows only a part, `warnings` in the JSON says
+what is missing. New posts read by Clipy count toward your account's daily limit.
 
-A video is downloaded to a temp folder and goes
+A video is downloaded from X to a temp folder on your machine and goes
 through the same on-device pipeline as `clipy context import <file> --local`:
 transcribed here (X publishes no captions, so the first run needs
 `clipy models download english-fast` and `clipy speech install`), key moments
