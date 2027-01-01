@@ -75,7 +75,7 @@ test("skill paths cover every supported agent", () => {
 
 test("codex honours CODEX_HOME", () => {
   const env = makeEnv({ env: { CODEX_HOME: "/custom/codex" } });
-  assert.equal(skillPathFor("codex", env), "/custom/codex/skills/clipy/SKILL.md");
+  assert.equal(skillPathFor("codex", env), join("/custom/codex", "skills", "clipy", "SKILL.md"));
 });
 
 // --- config-file agents -----------------------------------------------------
@@ -88,7 +88,7 @@ test("cursor: creates the config when none exists", async () => {
   assert.equal(result.alreadyPresent, false);
   const config = JSON.parse(readFileSync(result.path, "utf8"));
   assert.deepEqual(config.mcpServers.clipy, { command: "npx", args: ["-y", "@clipy/mcp@latest"] });
-  assert.equal(statSync(result.path).mode & 0o777, 0o600);
+  if (process.platform !== "win32") assert.equal(statSync(result.path).mode & 0o777, 0o600);
 });
 
 test("cursor: merges alongside other servers instead of replacing them", async () => {
@@ -192,7 +192,12 @@ test("a symlinked MCP config is refused without touching its target", async () =
   const original = JSON.stringify({ keep: true });
   mkdirSync(dir, { recursive: true });
   writeFileSync(target, original);
-  symlinkSync(target, path);
+  try {
+    symlinkSync(target, path);
+  } catch (e) {
+    if (process.platform === "win32" && e?.code === "EPERM") return;
+    throw e;
+  }
 
   const result = await registerMcpServer("cursor", env);
   assert.equal(result.method, "manual");
@@ -297,6 +302,7 @@ function runCli(args, env = {}, prepare) {
     encoding: "utf8",
     env: {
       HOME: home,
+      USERPROFILE: home,
       PATH: process.env.PATH,
       XDG_CONFIG_HOME: join(home, ".config"),
       ...env,
