@@ -370,11 +370,15 @@ try {
     assert.equal(readdirSync(join(env.bundlePath, "frames")).length, 2);
     assert.ok(readFileSync(env.contextPath, "utf8").includes("## Frames"));
 
-    const synced = await runCli([video, "--transcript", vtt, "--frame-at", "2", "--sync", "--output", join(dir, "frames-sync"), "--json"]);
+    const synced = await runCli([
+      video, "--transcript", vtt, "--frame-at", "2.4,2", "--frame-at", "2.4",
+      "--sync", "--output", join(dir, "frames-sync"), "--json",
+    ]);
     assert.equal(synced.status, 0, synced.stderr);
     const senv = JSON.parse(synced.stdout);
-    assert.equal(senv.frames, 1);
-    assert.equal(senv.framesAdded, 1, "frames picked with --frame-at are uploaded to the synced document");
+    assert.equal(senv.frames, 2);
+    assert.equal(senv.framesAdded, 2, "nearby --frame-at times must both be uploaded");
+    assert.deepEqual(lastFramesPayload.frames.map((f) => f.timestampMs), [2_000, 2_400]);
 
     const past = await runCli([video, "--transcript", vtt, "--frame-at", "9:00", "--output", join(dir, "frames2"), "--json"]);
     assert.equal(past.status, 1);
@@ -397,20 +401,25 @@ try {
     writeFileSync(vtt, "WEBVTT\n\n00:00:00.000 --> 00:00:19.000\nA longer test clip.\n");
     visualFor = "Long clip";
     visualTimes = Array.from({ length: 12 }, (_, i) => i * 1000);
-    const run = await runCli([video, "--transcript", vtt, "--title", "Long clip", "--frame-at", "15", "--sync", "--output", join(dir, "limit"), "--json"]);
+    const run = await runCli([video, "--transcript", vtt, "--title", "Long clip", "--frame-at", "15,15.4", "--sync", "--output", join(dir, "limit"), "--json"]);
     assert.equal(run.status, 0, run.stderr);
     const env = JSON.parse(run.stdout);
     assert.equal(lastFramesPayload.frames.length, 12, "the upload stays within the document limit");
-    assert.ok(lastFramesPayload.frames.some((f) => f.timestampMs === 15000), "the user's --frame-at frame is kept");
+    assert.deepEqual(
+      lastFramesPayload.frames.map((f) => f.timestampMs).filter((t) => t >= 15_000),
+      [15_000, 15_400], "explicit close times take priority over server picks",
+    );
     assert.equal(env.framesAdded, 12);
     const manifest = JSON.parse(readFileSync(join(env.bundlePath, "manifest.json"), "utf8"));
     assert.notEqual(manifest.completeness?.status, "incomplete", "server picks given up for the user's frame are not missing");
 
-    const tooMany = Array.from({ length: 13 }, (_, i) => String(i + 1)).join(",");
+    const tooMany = Array.from({ length: 13 }, (_, i) => String(1 + i / 2)).join(",");
+    const uploadsBefore = uploads.length;
     const refused = await runCli([video, "--transcript", vtt, "--frame-at", tooMany, "--sync", "--output", join(dir, "limit2"), "--json"]);
     assert.equal(refused.status, 1);
     assert.equal(JSON.parse(refused.stdout).code, "invalid_option");
     assert.ok(!existsSync(join(dir, "limit2")), "a refused --frame-at writes nothing");
+    assert.equal(uploads.length, uploadsBefore, "too many distinct requested times fail before sync");
     const local = await runCli([video, "--transcript", vtt, "--frame-at", tooMany, "--output", join(dir, "limit3"), "--json"]);
     assert.equal(local.status, 0, local.stderr);
     assert.equal(JSON.parse(local.stdout).frames, 13, "without --sync every frame is cut locally");
@@ -423,11 +432,11 @@ try {
   //     command keeps the run local and never adds --sync.
   // -------------------------------------------------------------------------
   {
-    const run = await runCli(["https://youtu.be/bbbbbbbbbbb", "--frame-at", "0:02", "--output", join(dir, "local-retry"), "--json"]);
+    const run = await runCli(["https://youtu.be/bbbbbbbbbbb", "--frame-at", "0:02,0:02.4", "--output", join(dir, "local-retry"), "--json"]);
     assert.equal(run.status, 0, run.stderr);
     const env = JSON.parse(run.stdout);
     const retry = env.warnings?.[0]?.remediation ?? "";
-    assert.ok(retry.includes("--frame-at 0:02"), retry);
+    assert.ok(retry.includes("--frame-at 0:02,2.4"), retry);
     assert.ok(!retry.includes("--sync"), "a local-only run is never told to upload");
   }
 

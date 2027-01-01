@@ -292,7 +292,11 @@ function rerunCommand(target: string, opts: ImportOptions): string {
   if (opts.language) parts.push("--language", quote(opts.language));
   if (opts.folder) parts.push("--folder", quote(opts.folder));
   for (const tag of opts.tags) parts.push("--tag", quote(tag));
-  if (opts.frameAtMs.length > 0) parts.push("--frame-at", opts.frameAtMs.map((t) => fmtClock(t)).join(","));
+  if (opts.frameAtMs.length > 0) {
+    // Keep fractional seconds in a retry instead of rounding away the chosen moment.
+    const times = opts.frameAtMs.map((t) => t % 1000 === 0 ? fmtClock(t) : String(t / 1000));
+    parts.push("--frame-at", times.join(","));
+  }
   if (opts.forceFrames) parts.push("--frames");
   if (opts.maxFrames !== undefined) parts.push("--max-frames", String(opts.maxFrames));
   if (opts.keepVideo === false) parts.push("--no-keep-video");
@@ -1098,18 +1102,16 @@ async function collectFrames(
   }
 }
 
-/** Two frames this close together show the same thing; keep the earlier one. */
+/** Avoid adding an automated pick too close to another chosen frame. */
 const SAME_FRAME_WINDOW_MS = 1_000;
-/** The same ceiling the server's own verdict is held to. */
-const MAX_FRAMES = 60;
 
-function mergeFrameTimes(...lists: number[][]): number[] {
-  const sorted = lists.flat().filter((t) => Number.isFinite(t) && t >= 0).sort((a, b) => a - b);
-  const out: number[] = [];
-  for (const t of sorted) {
-    if (out.length === 0 || t - out[out.length - 1] >= SAME_FRAME_WINDOW_MS) out.push(t);
-  }
-  return out.slice(0, MAX_FRAMES);
+/**
+ * Explicit user picks may bracket a change less than a second apart.
+ * De-duplicate exact timestamps only; local imports have no synced frame limit.
+ */
+function uniqueFrameTimes(times: number[]): number[] {
+  return [...new Set(times.filter((t) => Number.isFinite(t) && t >= 0))]
+    .sort((a, b) => a - b);
 }
 
 /** MAX_FRAMES_PER_DOCUMENT on the server: a larger upload is refused whole. */
@@ -1122,7 +1124,7 @@ const SYNCED_FRAME_LIMIT = 12;
  * same frame.
  */
 function selectSyncedFrames(serverTimes: number[], userTimes: number[]): number[] {
-  const picked = mergeFrameTimes(userTimes).slice(0, SYNCED_FRAME_LIMIT);
+  const picked = uniqueFrameTimes(userTimes).slice(0, SYNCED_FRAME_LIMIT);
   for (const t of serverTimes) {
     if (picked.length >= SYNCED_FRAME_LIMIT) break;
     if (picked.some((p) => Math.abs(p - t) < SAME_FRAME_WINDOW_MS)) continue;
@@ -1175,7 +1177,7 @@ export async function importSingle(target: string, opts: ImportOptions): Promise
       `Pick times inside the video, e.g. --frame-at ${fmtClock(Math.floor(durationMs / 2))}`,
     );
   }
-  const userFrameTimes = mergeFrameTimes(opts.frameAtMs);
+  const userFrameTimes = uniqueFrameTimes(opts.frameAtMs);
   if (opts.sync && userFrameTimes.length > SYNCED_FRAME_LIMIT) {
     throw new ImportError(
       "invalid_option",
@@ -1322,7 +1324,7 @@ export async function importSingle(target: string, opts: ImportOptions): Promise
       uploadedFrames = frames;
 
       const attachedServerFrames = frameUpload
-        ? frames.filter((f) => serverTimes.some((t) => Math.abs(t - f.timestampMs) < SAME_FRAME_WINDOW_MS)).length
+        ? serverTimes.filter((t) => frames.some((f) => Math.abs(t - f.timestampMs) < SAME_FRAME_WINDOW_MS)).length
         : 0;
       compiled = withVisualEvidence(
         compiled,
