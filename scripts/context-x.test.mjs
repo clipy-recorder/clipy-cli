@@ -40,6 +40,8 @@ const x = await import(pathToFileURL(join(dist, "context", "xPost.js")).href);
     // Pasted from an address bar, with no scheme.
     ["x.com/someone/status/1800000000000000000", "1800000000000000000", null],
     ["twitter.com/someone/status/1800000000000000000?s=20", "1800000000000000000", null],
+    // An X Article opened from its post: the number is the post's.
+    ["https://x.com/someone/article/1800000000000000000", "1800000000000000000", null],
   ];
   for (const [url, id, index] of ok) {
     assert.ok(x.isXUrl(url), `isXUrl ${url}`);
@@ -50,7 +52,7 @@ const x = await import(pathToFileURL(join(dist, "context", "xPost.js")).href);
     ["https://x.com/jack", /single post/],
     ["https://x.com/i/spaces/1ZkKzZbAbcdef", /Spaces/],
     ["https://x.com/i/broadcasts/1ZkKzZbAbcdef", /broadcasts/],
-    ["https://x.com/someone/article/1800000000000000000", /Articles/],
+    ["https://x.com/i/article/1800000000000000000", /number of the X Article, not of the post/],
     ["https://x.com/search?q=clipy", /feed or search/],
     ["https://x.com/hashtag/clipy", /feed or search/],
   ];
@@ -294,13 +296,13 @@ if (!has("ffmpeg")) {
     assert.equal(JSON.parse(busy.stdout).ok, false);
     assert.equal(hits.filter((h) => h.endsWith(".mp4") || h.includes(".mp4?")).length, downloadsBefore, "nothing was downloaded for a refused --out");
 
-    // Photos only, protected, and a post X does not have.
-    for (const [id, code] of [["1800000000000000002", "no_video"], ["1800000000000000003", "source_private"], ["1800000000000000009", "invalid_url"]]) {
-      const bad = await run(["context", "import", `https://x.com/someone/status/${id}`, "--json"]);
+    // A video asked for by number where there is none, protected, and a post X does not have.
+    for (const [link, code] of [["1800000000000000002/video/1", "no_video"], ["1800000000000000003", "source_private"], ["1800000000000000009", "invalid_url"]]) {
+      const bad = await run(["context", "import", `https://x.com/someone/status/${link}`, "--json"]);
       assert.equal(bad.code, 1, bad.stderr);
       const envelope = JSON.parse(bad.stdout);
       assert.equal(envelope.ok, false);
-      assert.equal(envelope.code, code, `${id}: ${bad.stdout}`);
+      assert.equal(envelope.code, code, `${link}: ${bad.stdout}`);
     }
 
     // Not a post: refused before any request.

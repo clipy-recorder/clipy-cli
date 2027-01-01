@@ -1,12 +1,16 @@
 /**
- * An X (Twitter) post with a video, read without an account.
+ * An X (Twitter) post, read without an account.
  *
  * X's embed widget reads a post from a public endpoint,
  * `cdn.syndication.twimg.com/tweet-result`, the same one every embedded post
- * on the web uses. It returns the post text, the author and the video's MP4
- * renditions on `video.twimg.com`, which download over plain HTTPS with no
- * cookie, no token and no login. So, like the Loom path, nothing here shells
- * out: no yt-dlp, no browser, no key.
+ * on the web uses. It returns the post text, the author, the photos on
+ * `pbs.twimg.com` and the video's MP4 renditions on `video.twimg.com`, which
+ * download over plain HTTPS with no cookie, no token and no login. So, like
+ * the Loom path, nothing here shells out: no yt-dlp, no browser, no key.
+ *
+ * Two things it does not return whole: a long post is cut after about 280
+ * characters, and an X Article is only its title and first lines. Both are
+ * marked here (`textCut`, `article`), and `xWhole.ts` gets the rest.
  *
  * Downloaded media is someone else's content. It goes to a temp directory, is
  * bounded in size and time, and the caller deletes it once the local take has
@@ -21,6 +25,10 @@ import { ImportError } from "./errors.js";
 export const DEFAULT_SYNDICATION_ORIGIN = "https://cdn.syndication.twimg.com";
 /** The only host a real post's video is downloaded from. */
 const MEDIA_HOST = "video.twimg.com";
+/** The only host a real post's photos are downloaded from. */
+const PHOTO_HOST = "pbs.twimg.com";
+const MAX_X_PHOTO_BYTES = 40_000_000;
+const PHOTO_TIMEOUT_MS = 60_000;
 /** Past this the file is not "a post's video" any more. */
 export const MAX_X_VIDEO_BYTES = 1_500_000_000;
 const DOWNLOAD_TIMEOUT_MS = 20 * 60 * 1000;
@@ -83,7 +91,9 @@ export interface XStatusRef {
  * The post id from any status URL shape X has used:
  * `/<user>/status/<id>`, `/i/status/<id>`, `/i/web/status/<id>`,
  * `/<user>/statuses/<id>`, `/statuses/<id>`, with an optional
- * `/video/<n>` or `/photo/<n>` and any query string.
+ * `/video/<n>` or `/photo/<n>` and any query string. An X Article opened from
+ * its post is `/<user>/article/<the post's id>`, so it names the post too;
+ * `/i/article/<n>` holds the article's own number, which leads to no post.
  */
 export function parseXStatus(raw: string): XStatusRef | null {
   const url = toUrl(raw);
@@ -91,19 +101,22 @@ export function parseXStatus(raw: string): XStatusRef | null {
   const path = url.pathname.replace(/\/+$/, "");
   const m =
     /^\/(?:[A-Za-z0-9_]{1,50}|i|i\/web)\/status(?:es)?\/(\d{1,20})(?:\/(video|photo)\/(\d{1,2}))?(?:\/.*)?$/.exec(path) ??
-    /^\/statuses\/(\d{1,20})(?:\/(video|photo)\/(\d{1,2}))?(?:\/.*)?$/.exec(path);
+    /^\/statuses\/(\d{1,20})(?:\/(video|photo)\/(\d{1,2}))?(?:\/.*)?$/.exec(path) ??
+    /^\/(?!i\/)[A-Za-z0-9_]{1,50}\/article\/(\d{1,20})(?:\/.*)?$/.exec(path);
   if (!m) return null;
   const index = m[2] === "video" && m[3] ? Number(m[3]) : null;
   return { postId: m[1], videoIndex: index && index > 0 ? index : null };
 }
 
-/** Why a non-status X URL cannot be watched, phrased for the error line. */
+/** Why a non-status X URL cannot be read, phrased for the error line. */
 export function describeUnsupportedXUrl(raw: string): string {
   const url = toUrl(raw);
   const path = url?.pathname ?? "";
-  if (/^\/i\/spaces\//.test(path)) return "X Spaces are live audio rooms, not a post with a video";
+  if (/^\/i\/spaces\//.test(path)) return "X Spaces are live audio rooms, not a post";
   if (/^\/i\/broadcasts\//.test(path)) return "X live broadcasts are not supported";
-  if (/\/article\//.test(path)) return "X Articles are not supported, only posts with a video";
+  if (/\/article\//.test(path)) {
+    return "it has the number of the X Article, not of the post that published it. Use the link of that post: it ends in /status/ and a number";
+  }
   if (/^\/(search|hashtag|explore|home|notifications|messages|i\/lists|i\/communities)\b/.test(path)) {
     return "that is a feed or search page, not a single post";
   }
@@ -136,6 +149,23 @@ export interface XVideo {
   variants: XVideoVariant[];
 }
 
+export interface XPhoto {
+  /** 1-based, among all the post's media: the number in X's own /photo/<n>. */
+  number: number;
+  /** The photo as it was posted. Absent when X gave no address on its photo host. */
+  url?: string;
+  /** The author's description of the picture. */
+  alt?: string;
+}
+
+/** What X's embed shows of the Article a post opens. Its body is not there. */
+export interface XArticlePreview {
+  url?: string;
+  title?: string;
+  preview?: string;
+  coverUrl?: string;
+}
+
 export interface XPostCore {
   postId: string;
   /** Every media item in post order. X numbers /photo/<n> and /video/<n> by this position. */
@@ -146,10 +176,26 @@ export interface XPostCore {
   createdAt: string | null;
   videos: XVideo[];
   photoCount: number;
+  photos: XPhoto[];
+  /** X said the post goes on and did not send the rest. */
+  textCut: boolean;
+  /** The text is about as long as X sends, so it may go on. */
+  textMaybeCut: boolean;
+  article: XArticlePreview | null;
+  poll: XPollOption[] | null;
+  /** Videos that X lists without a file that can be downloaded. */
+  videosWithoutFile: number;
+}
+
+export interface XPollOption {
+  label: string;
+  votes?: number;
 }
 
 export interface XPost extends XPostCore {
   quoted: XPostCore | null;
+  /** It quotes a post that X does not show: deleted, protected or age-restricted. */
+  quotedWithheld: boolean;
 }
 
 function str(v: unknown): string {
@@ -176,38 +222,133 @@ function parseVariants(raw: unknown): XVideoVariant[] {
   return out;
 }
 
+/** X writes these three in its texts as HTML does. */
+const plain = (text: string): string =>
+  text.replace(/&(amp|lt|gt);/g, (_, name: string) => (({ amp: "&", lt: "<", gt: ">" }) as Record<string, string>)[name] ?? "");
+
+/** `/i/article/<the article's own number>`, or `/<name>/article/<the post's number>`. */
+const ARTICLE_LINK = /^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com\/[A-Za-z0-9_]{1,50}\/article\/\d{1,20}/;
+
+/** Where the post's t.co links lead, as X itself lists them. */
+function linksIn(t: Record<string, unknown>): Array<{ short: string; full: string }> {
+  const entities = (t.entities && typeof t.entities === "object" ? t.entities : {}) as Record<string, unknown>;
+  if (!Array.isArray(entities.urls)) return [];
+  return entities.urls.flatMap((raw) => {
+    const link = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+    const short = str(link.url);
+    const full = str(link.expanded_url);
+    return /^https:\/\/t\.co\/\w+$/.test(short) && /^https?:\/\/\S+$/.test(full) ? [{ short, full }] : [];
+  });
+}
+
+/**
+ * X counts a Chinese, Japanese or Korean character and an emoji as two, and
+ * the embed stops a long post at 280.
+ */
+function weight(text: string): number {
+  let n = 0;
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0;
+    // Curly quotes and dashes count as one, like letters.
+    n += code <= 0x10ff || (code >= 0x2000 && code <= 0x2037) ? 1 : 2;
+  }
+  return n;
+}
+const NEARLY_CUT = 270;
+
 /** The post text a reader saw: a long post's full text, minus the trailing media link. */
-function postText(t: Record<string, unknown>): string {
-  const note = (t.note_tweet as { note_tweet_results?: { result?: { text?: unknown } } } | undefined)?.note_tweet_results?.result?.text;
-  if (typeof note === "string" && note.trim()) return note.trim();
+function postText(t: Record<string, unknown>): { text: string; cut: boolean; maybeCut: boolean } {
+  const links = linksIn(t);
+  const readable = (raw: string) => plain(links.reduce((text, link) => text.split(link.short).join(link.full), raw)).trim();
+  const note = t.note_tweet && typeof t.note_tweet === "object" ? (t.note_tweet as Record<string, unknown>) : null;
+  const whole = (note as { note_tweet_results?: { result?: { text?: unknown } } } | null)?.note_tweet_results?.result?.text;
+  if (typeof whole === "string" && whole.trim()) return { text: readable(whole), cut: false, maybeCut: false };
   let text = str(t.text);
   const range = t.display_text_range;
   if (Array.isArray(range) && range.length === 2 && Number.isFinite(range[1])) {
     // Code points, not UTF-16 units: emoji count once.
     text = Array.from(text).slice(0, Number(range[1])).join("");
   }
-  return text.trim();
+  text = text.trim();
+  return { text: readable(text), cut: note !== null, maybeCut: note === null && weight(text) >= NEARLY_CUT };
+}
+
+/** The address of a photo as it was posted, on X's own photo host, or nothing. Other hosts are never opened. */
+export function xPhotoUrl(raw: unknown): string | undefined {
+  const text = str(raw);
+  if (!text) return undefined;
+  if (isTestOrigin(text)) return text;
+  try {
+    const url = new URL(text);
+    if (url.protocol !== "https:" || url.hostname !== PHOTO_HOST || url.port) return undefined;
+    // Without a size X sends a middling one, too small to read a screenshot.
+    const file = /^\/media\/([\w-]+)(?:\.(jpg|jpeg|png|webp))?(?::\w+)?$/.exec(url.pathname);
+    if (!file) return url.href;
+    const format = file[2] ?? url.searchParams.get("format") ?? "";
+    return `https://${PHOTO_HOST}/media/${file[1]}?format=${/^(png|webp)$/.test(format) ? format : "jpg"}&name=orig`;
+  } catch {
+    return undefined;
+  }
+}
+
+function parseArticle(t: Record<string, unknown>): XArticlePreview | null {
+  const url = linksIn(t).map((l) => ARTICLE_LINK.exec(l.full)?.[0]).find(Boolean);
+  const raw = t.article && typeof t.article === "object" ? (t.article as Record<string, unknown>) : null;
+  if (!url && !raw) return null;
+  const id = str(raw?.rest_id);
+  const cover = (raw?.cover_media as { media_info?: { original_img_url?: unknown } } | undefined)?.media_info?.original_img_url;
+  const title = plain(str(raw?.title)).trim();
+  const preview = plain(str(raw?.preview_text)).trim();
+  const coverUrl = xPhotoUrl(cover);
+  const link = url ?? (/^\d{1,20}$/.test(id) ? `https://x.com/i/article/${id}` : undefined);
+  return {
+    ...(link ? { url: link } : {}),
+    ...(title ? { title } : {}),
+    ...(preview ? { preview } : {}),
+    ...(coverUrl ? { coverUrl } : {}),
+  };
+}
+
+/** The choices of a poll, null without one, and empty when X names a poll and not its choices. */
+function parsePoll(t: Record<string, unknown>): XPollOption[] | null {
+  const card = (t.card && typeof t.card === "object" ? t.card : {}) as Record<string, unknown>;
+  if (!/^(?:\d+:)?poll\d/.test(str(card.name))) return null;
+  const values = (card.binding_values && typeof card.binding_values === "object" ? card.binding_values : {}) as Record<string, unknown>;
+  const value = (key: string) => str((values[key] as { string_value?: unknown } | undefined)?.string_value);
+  const out: XPollOption[] = [];
+  for (let n = 1; n <= 4; n++) {
+    const label = plain(value(`choice${n}_label`)).trim();
+    const votes = value(`choice${n}_count`);
+    if (label) out.push({ label, ...(/^\d+$/.test(votes) ? { votes: Number(votes) } : {}) });
+  }
+  return out;
 }
 
 function parseCore(t: Record<string, unknown>, fallbackId: string): XPostCore {
   const user = (t.user && typeof t.user === "object" ? t.user : {}) as Record<string, unknown>;
   const videos: XVideo[] = [];
   const ordered: Array<"photo" | XVideo> = [];
-  let photoCount = 0;
+  const photos: XPhoto[] = [];
+  let videosWithoutFile = 0;
   const media = Array.isArray(t.mediaDetails) ? t.mediaDetails : [];
   for (const item of media) {
     if (!item || typeof item !== "object") continue;
     const m = item as Record<string, unknown>;
     const type = str(m.type);
     if (type === "photo") {
-      photoCount++;
       ordered.push("photo");
+      const url = [m.media_url_https, m.media_url].map(xPhotoUrl).find(Boolean);
+      const alt = plain(str(m.ext_alt_text) || str(m.alt_text)).trim();
+      photos.push({ number: ordered.length, ...(url ? { url } : {}), ...(alt ? { alt } : {}) });
       continue;
     }
     if (type !== "video" && type !== "animated_gif") continue;
     const info = (m.video_info && typeof m.video_info === "object" ? m.video_info : {}) as Record<string, unknown>;
     const variants = parseVariants(info.variants);
-    if (variants.length === 0) continue;
+    if (variants.length === 0) {
+      videosWithoutFile++;
+      continue;
+    }
     const video: XVideo = {
       kind: type === "animated_gif" ? "gif" : "video",
       durationMs: Number(info.duration_millis) || 0,
@@ -216,15 +357,22 @@ function parseCore(t: Record<string, unknown>, fallbackId: string): XPostCore {
     videos.push(video);
     ordered.push(video);
   }
+  const { text, cut, maybeCut } = postText(t);
   return {
     postId: str(t.id_str) || fallbackId,
     media: ordered,
     screenName: str(user.screen_name),
     authorName: str(user.name),
-    text: postText(t),
+    text,
     createdAt: str(t.created_at) || null,
     videos,
-    photoCount,
+    photoCount: photos.length,
+    photos,
+    textCut: cut,
+    textMaybeCut: maybeCut,
+    article: parseArticle(t),
+    poll: parsePoll(t),
+    videosWithoutFile,
   };
 }
 
@@ -243,11 +391,12 @@ export function parseSyndication(body: unknown, postId: string): XPost {
     throw new ImportError(
       "source_private",
       `X will not show post ${postId} without signing in${reason ? `: ${reason}` : ""}.`,
-      "Only public posts can be watched. Clipy does not sign in to X.",
+      "Only public posts can be read. Clipy does not sign in to X.",
     );
   }
   const quotedRaw = t.quoted_tweet && typeof t.quoted_tweet === "object" ? (t.quoted_tweet as Record<string, unknown>) : null;
-  return { ...parseCore(t, postId), quoted: quotedRaw ? parseCore(quotedRaw, "") : null };
+  const withheld = quotedRaw !== null && (quotedRaw.__typename === "TweetTombstone" || !str(quotedRaw.id_str));
+  return { ...parseCore(t, postId), quoted: quotedRaw && !withheld ? parseCore(quotedRaw, "") : null, quotedWithheld: withheld };
 }
 
 /**
@@ -275,6 +424,11 @@ export interface XVideoChoice {
   fromQuoted: boolean;
 }
 
+/** Whether the post, or the one it quotes, has a video. */
+export function hasVideo(post: XPost): boolean {
+  return post.videos.length > 0 || (post.quoted?.videos.length ?? 0) > 0;
+}
+
 /** The video a link points at, or why there is none. */
 export function chooseVideo(post: XPost, ref: XStatusRef): XVideoChoice {
   const own = post.videos;
@@ -285,7 +439,7 @@ export function chooseVideo(post: XPost, ref: XStatusRef): XVideoChoice {
     throw new ImportError(
       "no_video",
       `X post ${post.postId} has ${what}, so there is nothing to watch.`,
-      "Pass a link to a post that has a video. The post text alone can be read in a browser.",
+      "Pass the post's own link, without /video/ and without --transcript, to read its text and photos.",
     );
   }
   if (ref.videoIndex === null || fromQuoted) {
@@ -361,22 +515,59 @@ export async function fetchXPost(postId: string): Promise<XPost> {
   return parseSyndication(body, postId);
 }
 
-/** Only X's own video host, or the test server standing in for X. */
-export function isAllowedMediaUrl(raw: string): boolean {
-  let url: URL;
+/** The local server standing in for X in a test. */
+function isTestOrigin(raw: string): boolean {
+  if (!process.env.CLIPY_X_SYNDICATION_ORIGIN) return false;
   try {
-    url = new URL(raw);
+    return new URL(raw).origin === new URL(process.env.CLIPY_X_SYNDICATION_ORIGIN).origin;
   } catch {
     return false;
   }
-  if (process.env.CLIPY_X_SYNDICATION_ORIGIN) {
-    try {
-      if (url.origin === new URL(process.env.CLIPY_X_SYNDICATION_ORIGIN).origin) return true;
-    } catch {
-      // fall through to the real rule
-    }
+}
+
+function isOnHost(raw: string, host: string): boolean {
+  if (isTestOrigin(raw)) return true;
+  try {
+    const url = new URL(raw);
+    return url.protocol === "https:" && url.hostname === host;
+  } catch {
+    return false;
   }
-  return url.protocol === "https:" && url.hostname === MEDIA_HOST;
+}
+
+/** Only X's own video host, or the test server standing in for X. */
+export function isAllowedMediaUrl(raw: string): boolean {
+  return isOnHost(raw, MEDIA_HOST);
+}
+
+const PICTURE_TYPES: Record<string, string> = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" };
+
+/** One photo and its file ending. Throws a plain Error: a missing photo is a warning, never a failed import. */
+export async function downloadXPhoto(url: string): Promise<{ data: Buffer; ext: string }> {
+  if (!isOnHost(url, PHOTO_HOST)) throw new Error("it is not on X's photo host");
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), PHOTO_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, { headers: { "User-Agent": USER_AGENT, Accept: "image/*" }, signal: controller.signal });
+    if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+    // fetch follows redirects: the host it ended on must pass the same rule.
+    const ext = PICTURE_TYPES[(res.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase()];
+    if ((res.url && !isOnHost(res.url, PHOTO_HOST)) || !ext) {
+      await res.body.cancel().catch(() => {});
+      throw new Error(ext ? "X redirected it to another host" : "X did not answer with a picture");
+    }
+    const chunks: Uint8Array[] = [];
+    let seen = 0;
+    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+      seen += chunk.length;
+      if (seen > MAX_X_PHOTO_BYTES) throw new Error(`it is over ${MAX_X_PHOTO_BYTES / 1e6} MB`);
+      chunks.push(chunk);
+    }
+    if (seen === 0) throw new Error("the download was empty");
+    return { data: Buffer.concat(chunks), ext };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Downloads one rendition into `dest`, bounded in bytes and time. */

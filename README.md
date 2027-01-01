@@ -267,7 +267,7 @@ recording-library search.
 
 ## Import any video as context
 
-`clipy context import` turns a YouTube URL, a Loom share link, an X post with a video, or a local video file into an agent-readable
+`clipy context import` turns a YouTube URL, a Loom share link, any X post, or a local video file into an agent-readable
 bundle (`recording.arec` + byte-identical `recording.md` + `manifest.json` + `transcript.json`), and optionally into private
 Clipy memory.
 
@@ -308,17 +308,29 @@ clipy context import https://x.com/<user>/status/<id> --json
 ```
 
 An X post is read from X's public embed service on your machine, with no X
-account, login or API key. Its video is downloaded to a temp folder and goes
+account, login or API key: its text, every photo (in `photos/`), the post it
+quotes, and its video if it has one. The result is a local folder whose
+`recording.arec` names the post's URL and author and quotes its text.
+
+X leaves two things out of that service: the rest of a long post, after about
+280 characters, and the body of an X Article. Sign in with `clipy login` and
+Clipy reads those on its server: for a long post (270 characters or more), an
+Article, or a post X sends nothing of, the CLI sends it the post's link, and
+nothing else, and saves the whole text and the whole Article with its pictures. Without an account,
+or with `--local`, nothing is sent to Clipy, and `warnings` in the JSON says what
+is missing. New posts read by Clipy count toward your account's daily limit.
+
+A video is downloaded to a temp folder and goes
 through the same on-device pipeline as `clipy context import <file> --local`:
 transcribed here (X publishes no captions, so the first run needs
 `clipy models download english-fast` and `clipy speech install`), key moments
-picked, and a frame of each saved. The result is a local folder with
-`recording.arec`, the video, `transcript.json` and `frames/`; the AREC names
-the post's URL and author and quotes its text. `twitter.com`, `mobile.` and
-`t.co` links work, and a link ending in `/video/<n>` picks one of several
-videos. `--out` names the take folder itself (empty, or pass `--force`).
-`--sync` is not supported for X yet (`invalid_args`). Errors: `no_video` (photos or
-text only), `source_private` (protected, deleted or age-restricted),
+picked, and a frame of each saved. The folder then also holds the video,
+`transcript.json` and `frames/`. A post without a video needs neither `ffmpeg`
+nor a speech model, and prints `"type": "post"`. `twitter.com`, `mobile.`,
+`t.co` and `/<user>/article/<id>` links work, and a link ending in `/video/<n>`
+picks one of several videos. `--out` names the take folder itself (empty, or pass `--force`).
+`--sync` is not supported for X yet (`invalid_args`). Errors: `no_video`
+(a `/video/<n>` link or `--transcript` for a post that has no video), `source_private` (protected, deleted or age-restricted),
 `x_unreachable`.
 
 With `--sync`, the server classifies the bundle: what kind of video it is and whether the

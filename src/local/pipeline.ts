@@ -637,6 +637,8 @@ export async function processRecording(options: ProcessOptions): Promise<Process
     // 5. Done.
     if (transcriptionFailed) {
       finishDoc("partial", "Partial: transcription failed; moments and frames are complete. See Capture gaps.");
+    } else if (doc.origin.kind === "post" && doc.origin.incomplete) {
+      finishDoc("partial", "Partial: the video is complete; some of the rest of the post is missing. See Capture gaps.");
     } else {
       finishDoc("complete", "Complete");
     }

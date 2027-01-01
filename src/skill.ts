@@ -15,7 +15,7 @@ description: Read and create Clipy screen recordings, turn screenshots or tool-n
 
 # Clipy — recordings you can read AND make
 
-Written for @clipy/cli + @clipy/mcp 0.30.0 (the two versions move in lockstep). If
+Written for @clipy/cli + @clipy/mcp 0.31.0 (the two versions move in lockstep). If
 \`clipy --version\` reports older, upgrade first: \`npm i -g @clipy/cli@latest\`.
 
 Clipy (clipy.online) is the screen recorder built to be agent-readable. Every
@@ -141,18 +141,30 @@ a Loom import (only its frames). Roughly one Loom in six has no transcript recor
 comes back as \`no_captions\` rather than an empty bundle. Local files carry no
 captions, so they need \`--transcript <.vtt|.srt|.json>\`.
 
-### An X (Twitter) post with a video
+### An X (Twitter) post
 
     clipy context import https://x.com/<user>/status/<id> --json
 
 An X post is read from X's public embed service on your machine: no X account,
-no login, no API key. Its video is downloaded to a temp folder, then handled
+no login, no API key. You get its text, every photo as a file in \`photos/\` (open
+them with your image-viewing tool), the post it quotes, and its video if it has
+one. Without a video the JSON has \`type: "post"\`, and neither ffmpeg nor a
+speech model is needed.
+
+X leaves out the rest of a long post (after about 280 characters) and the body of
+an X Article. When the user is signed in to Clipy, the CLI sends the link of such a
+post (270 characters or more, or an Article) to Clipy, which reads it whole, and the Article is in \`recording.arec\` with its pictures.
+Otherwise \`warnings\` says what is missing: tell the user, and that
+\`clipy login\` gets it. \`--local\` never asks Clipy. Do not answer about an
+Article from its first lines as if you had read it (\`article.whole\` is false).
+
+A video is downloaded to a temp folder, then handled
 like \`clipy context import <file> --local\`: transcribed on this machine (X
 publishes no captions, so this needs the on-device speech model; check
 \`clipy local status\` and ask the user before \`clipy models download english-fast\`
 and \`clipy speech install\`), key moments picked, and a frame of each saved. It
 prints the local JSON shape (\`arec\`, \`dir\`, \`frames/\`), plus \`source\`
-with the post's URL, author and which video it was. \`--transcript\`, \`--out\`,
+with the post's URL, author and, for a video, which one it was. \`--transcript\`, \`--out\`,
 \`--force\` and \`--title\` work (for X, \`--out\` names the take folder
 itself, which must be empty unless \`--force\`); \`--sync\`, \`--language\`,
 \`--tag\`, \`--folder\` and \`--no-frames\` are refused with \`invalid_args\`. A post with several videos takes
@@ -276,7 +288,7 @@ envelope says, including partial states.
 | \`invalid_url\` | the URL isn't a video Clipy can resolve | Re-read the URL with the user. Don't retry the same string. |
 | \`no_captions\` | the source publishes no transcript: a YouTube video captioned in no language, or one of the ~16% of Looms with none recorded | Nothing to transcribe from. Tell the user; offer to re-run with \`--transcript\`, or to proceed without the video. Not retryable. |
 | \`loom_unreachable\` | loom.com or its transcript CDN did not answer usefully | Usually transient. Re-run the SAME command once after a pause. If it repeats it is a network/proxy problem, not a bad link. |
-| \`no_video\` | the X post has photos or text only, no video | Tell the user there is nothing to watch; ask for a post with a video. Not retryable. |
+| \`no_video\` | a \`/video/<n>\` link or \`--transcript\` was given for an X post that has no video | Re-run with the post's own link and without \`--transcript\` to read its text and photos. |
 | \`x_unreachable\` | X's public embed service or video host did not answer usefully | Usually transient. Re-run the SAME command once after a pause. If it repeats it is a network/proxy problem, not a bad link. |
 | \`source_private\` | the video exists but is private or password-protected (for X: protected, deleted or age-restricted) | Ask the user for a public share link, or for an exported copy to import with \`--transcript\`. Re-running the same URL cannot help. |
 | \`ytdlp_missing\` | yt-dlp couldn't be installed or resolved | \`clipy doctor --json\` names the path it tried. Fix: let it auto-install (it lands in \`~/.clipy/bin\`), or install manually — \`brew install yt-dlp\` / \`pipx install yt-dlp\`. Then re-run. |
