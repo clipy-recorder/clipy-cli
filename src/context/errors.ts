@@ -19,7 +19,7 @@ export type ImportErrorCode =
   | "x_unreachable"
   /** A flag that does not apply to this source (e.g. --sync on an X post). */
   | "invalid_args"
-  /** The post exists but has no video to watch (photos or text only). */
+  /** A video was asked for (/video/<n> or --transcript), and the post has none. */
   | "no_video"
   /** The video exists but is private or password-protected, so it cannot be read. */
   | "source_private"

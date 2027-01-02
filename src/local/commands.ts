@@ -228,7 +228,7 @@ export function resolveOutDir(out: string | undefined, env: Pick<LocalEnv, "now"
 export const TAKE_DIR_MODE = 0o700;
 
 /** What a local take writes into its folder, so `--force` can clear exactly that. */
-const TAKE_FILES = ["frames", "transcript.json", "moments.json", "frames.json", "metadata.json", "status.json"];
+const TAKE_FILES = ["frames", "photos", "transcript.json", "moments.json", "frames.json", "metadata.json", "status.json"];
 
 function isTakeFile(name: string): boolean {
   const base = name.endsWith(".tmp") ? name.slice(0, -4) : name;
